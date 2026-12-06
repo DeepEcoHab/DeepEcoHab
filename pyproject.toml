@@ -48,7 +48,7 @@ dependencies = [
 
     [project.optional-dependencies]
     app = [
-        "dash>=4",
+        "dash>=4.5.1",
         "diskcache",
         "dash-mantine-components>=2.8.0",
         "orjson",
