@@ -51,7 +51,7 @@ def unknown_time(context: PlotContext) -> pl.DataFrame:
 		length; every animal of the cohort, at zero when it was never unplaced.
 	"""
 	# Series.sum() is typed as a broad scalar union; it is a Duration here, same column.
-	length = context.table("phase_durations")["duration"].sum().total_seconds()  # ty: ignore[unresolved-attribute]
+	length = context.table("phase_durations")["duration"].sum().total_seconds()  # ty: ignore[missing-attribute]
 
 	return (
 		context.table("activity_df")
