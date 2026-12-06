@@ -28,6 +28,7 @@ from deepecohab.core.data_model import (
 	CALENDAR_COLUMNS,
 	AnalysisParams,
 	DataFrameRegistry,
+	Layout,
 	Recording,
 )
 
@@ -451,12 +452,13 @@ PAIRED_PLACED = {"time_together", "pairwise_encounters"}
 def test_features_per_position_are_each_position_s_share_of_the_whole(reads):
 	"""Each position's row is that position's own count, exposed against the time there.
 
-	Checked against activity_df and pairwise_meetings directly: every position of the
-	dense grid has exactly one row per placed metric, carrying the upstream value, and
+	Checked against activity_df and pairwise_meetings directly: every cage and tunnel of
+	the dense grid has exactly one row per placed metric, carrying the upstream value, and
 	its exposure is the time spent there - per partner for a paired metric. Summed over
-	positions that exposure is the animal's whole observed time, the denominator every
-	rate had before positions were kept. Within one position a fraction of time cannot
-	pass 1: nobody is alone, or with a partner, for longer than they were there.
+	positions that exposure is the time the animal was placed; the chasing metrics, which
+	belong to no position, are exposed against its whole observed time, ``undefined``
+	included. Within one position a fraction of time cannot pass 1: nobody is alone, or
+	with a partner, for longer than they were there.
 	"""
 	tables = pipeline_from_reads(reads, "feature_df")
 	features = tables["feature_df"]
@@ -489,6 +491,7 @@ def test_features_per_position_are_each_position_s_share_of_the_whole(reads):
 		.join(together, on=keys, how="left")
 		.with_columns(pl.col("time_together", "pairwise_encounters").fill_null(0.0))
 		.unpivot(on=PLACED, index=[*keys, "hours_there"], variable_name="metric")
+		.filter((pl.col("position") != Layout.UNDEFINED) | (pl.col("metric") == "activity"))
 		.with_columns(
 			pl.when(pl.col("metric").is_in(PAIRED_PLACED))
 			.then(pl.col("hours_there") * partners)
@@ -508,10 +511,14 @@ def test_features_per_position_are_each_position_s_share_of_the_whole(reads):
 	fractions = placed.filter(pl.col("metric").is_in(["time_alone", "time_together"]))
 	assert (fractions["value"] <= fractions["exposure"] + 1e-12).all()
 
+	time_there = hours("time_in_position")
 	observed = (
 		tables["activity_df"]
 		.group_by(*CALENDAR_COLUMNS, "animal_id")
-		.agg(hours("time_in_position").sum().alias("observed"))
+		.agg(
+			time_there.sum().alias("observed"),
+			time_there.filter(pl.col("position") != Layout.UNDEFINED).sum().alias("placed"),
+		)
 	)
 	summed = (
 		placed.group_by(*CALENDAR_COLUMNS, "animal_id", "metric")
@@ -519,15 +526,22 @@ def test_features_per_position_are_each_position_s_share_of_the_whole(reads):
 		.join(observed, on=[*CALENDAR_COLUMNS, "animal_id"])
 		.with_columns(
 			pl.when(pl.col("metric").is_in(PAIRED_PLACED))
-			.then(pl.col("observed") * partners)
-			.otherwise(pl.col("observed"))
+			.then(pl.col("placed") * partners)
+			.when(pl.col("metric") == "activity")
+			.then(pl.col("observed"))
+			.otherwise(pl.col("placed"))
 		)
 	)
-	assert (summed["exposure"] - summed["observed"]).abs().max() < 1e-12
+	assert (summed["exposure"] - summed["placed"]).abs().max() < 1e-12
 
 	unplaced = features.filter(pl.col("position").is_null())
 	assert set(unplaced["metric"]) == {"n_chasing", "n_chased", "n_chasing_per_detection"}
 	assert unplaced.select(*CALENDAR_COLUMNS, "animal_id", "metric").is_duplicated().sum() == 0
+
+	chasing = unplaced.filter(pl.col("metric") == "n_chasing").join(
+		observed, on=[*CALENDAR_COLUMNS, "animal_id"]
+	)
+	assert (chasing["exposure"] - chasing["observed"] * partners).abs().max() < 1e-12
 
 
 # --- match_df against an independent oracle ----------------------------------

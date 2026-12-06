@@ -131,6 +131,21 @@ def test_social_rank_labels_each_snapshot(monkeypatch):
 		assert (block["social_rank"] == "middle").sum() == 2
 
 
+def test_social_rank_labels_matches_sharing_an_instant_apart(monkeypatch):
+	"""Two matches in one instant leave two snapshots, each ranked on its own.
+
+	A wins both, so it tops each snapshot - but its rating after the first is below its
+	rating after the second, and ranking the instant as one block left the first
+	snapshot without a dominant animal.
+	"""
+	moment = at(2023, 5, 24, 12, 0, 0)
+	result = run_ranking(monkeypatch, [("B", "A", moment), ("C", "A", moment)], ["A", "B", "C"])
+
+	for block in result.iter_slices(3):
+		top = block.filter(pl.col("social_rank") == "dominant")
+		assert top["animal_id"].to_list() == ["A"]
+
+
 def test_social_rank_pair_has_no_middle(monkeypatch):
 	"""Two animals leave the middle category unused, not misassigned."""
 	result = run_ranking(monkeypatch, [("B", "A", at(2023, 5, 24, 12, 0, 0))], ["A", "B"])

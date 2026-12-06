@@ -749,7 +749,8 @@ def _strip_scale(line: Timeline) -> tuple:
 	length = end.astimezone(dt.UTC) - origin
 	onset_phase = {onset: phase for phase, onset in line.phases.items()}
 	stretches = [(start, line.start_from)] + [
-		(switch, onset_phase[switch.time()]) for switch in line.phase_boundaries()
+		(switch, onset_phase[switch.astimezone(line.phase_clock).time()])
+		for switch in line.phase_boundaries()
 	]
 
 	def at(moment: dt.datetime) -> float:

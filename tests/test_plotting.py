@@ -9,6 +9,7 @@ import base64
 import copy
 import datetime as dt
 import json
+import math
 import subprocess
 import sys
 from typing import Literal
@@ -595,6 +596,19 @@ def test_hours_range_is_absent_from_whole_day_plots():
 		assert "hours_range" in options, name
 
 
+def time_grid(days: int = 3) -> pl.DataFrame:
+	"""The fixture's time grid: light hours 0-11 and dark hours 12-23 of each day."""
+	return pl.DataFrame(
+		[
+			(day, "light_phase" if hour < 12 else "dark_phase", hour, 2 * day - (hour < 12))
+			for day in range(1, days + 1)
+			for hour in range(24)
+		],
+		schema={"day": pl.UInt16, "phase": pl.String, "hour": pl.UInt8, "phase_count": pl.UInt16},
+		orient="row",
+	)
+
+
 def test_hours_range_narrows_the_hourly_scaffold(context):
 	"""A narrowed hours window drops those hours instead of zero-filling them."""
 	frame = pl.DataFrame(
@@ -605,7 +619,7 @@ def test_hours_range_narrows_the_hourly_scaffold(context):
 		}
 	)
 
-	with_table = copy.replace(context, _loaded={"t": frame})
+	with_table = copy.replace(context, _loaded={"t": frame, "time_grid": time_grid()})
 	full = prepare.prep_count_line(with_table, (1, 1), "day", "hour", "t", "animal_id", pl.len())
 	narrowed = prepare.prep_count_line(
 		with_table, (1, 1), "day", "hour", "t", "animal_id", pl.len(), hours_range=(3, 6)
@@ -625,7 +639,7 @@ def test_count_line_along_days_folds_the_hours_away(context):
 		}
 	)
 
-	with_table = copy.replace(context, _loaded={"t": frame})
+	with_table = copy.replace(context, _loaded={"t": frame, "time_grid": time_grid()})
 	line = prepare.prep_count_line(
 		with_table, (1, 2), "day", "day", "t", "animal_id", pl.len(), hours_range=(5, 6)
 	).filter(pl.col("animal_id") == "0035A")
@@ -635,6 +649,46 @@ def test_count_line_along_days_folds_the_hours_away(context):
 	assert line["mean"].to_list() == [1.0, 0.5]
 	# Hours (2, 0) and (0, 1): std sqrt(2) and sqrt(0.5), over the root of 2 hours.
 	assert line["sem"].to_list() == pytest.approx([1.0, 0.5])
+
+
+def test_count_line_averages_over_the_hours_a_phase_has(context):
+	"""A phase holds half the day, so its hourly mean runs over its own 12 hours, not 24."""
+	frame = pl.DataFrame(
+		{
+			"animal_id": pl.Series(["0035A"] * 12, dtype=pl.Enum(ANIMALS)),
+			"phase_count": pl.Series([1] * 12, dtype=pl.UInt16),
+			"hour": pl.Series(range(12), dtype=pl.UInt8),
+		}
+	)
+
+	with_table = copy.replace(context, _loaded={"t": frame, "time_grid": time_grid()})
+	line = prepare.prep_count_line(
+		with_table, (1, 1), "phase_count", "phase_count", "t", "animal_id", pl.len()
+	).filter(pl.col("animal_id") == "0035A")
+
+	assert line["mean"].to_list() == [1.0]
+
+
+def test_hourly_mean_counts_an_hour_split_by_a_phase_change_once(context):
+	"""A phase switching at half past splits its hour into two rows, which make one hour."""
+	halves = [(day, phase) for day in (1, 2) for phase in ("light_phase", "dark_phase")]
+	frame = pl.DataFrame(
+		{
+			"day": pl.Series([day for day, _ in halves], dtype=pl.UInt16),
+			"phase": [phase for _, phase in halves],
+			"hour": pl.Series([12] * 4, dtype=pl.UInt8),
+			"animal_id": pl.Series(["0035A"] * 4, dtype=pl.Enum(ANIMALS)),
+			"position": pl.Series(["cage_1"] * 4, dtype=pl.Categorical),
+			"time_in_position": pl.Series([dt.timedelta(minutes=30)] * 4),
+		}
+	)
+
+	with_table = copy.replace(context, _loaded={"activity_df": frame})
+	heatmap = prepare.prep_time_per_position(
+		with_table, (1, 2), "mean", "day", "hour", ["cage_1"], ["0035A"], unit="minutes"
+	)
+
+	assert heatmap.values[0, 0, 12] == 60.0
 
 
 def test_line_side_panel_follows_the_legend_and_sits_on_the_zero(context):
@@ -691,6 +745,27 @@ def test_polar_z_scores_within_the_selection_however_it_is_narrowed(context):
 
 	assert by_phase.equals(by_hours)
 	assert by_phase["mean"].sum() == pytest.approx(0)
+
+
+def test_polar_sem_runs_over_the_units_the_selection_keeps(context):
+	"""Dark phases only, by phase: three of the window's six phases remain, so SEM uses root 3."""
+	rows = [
+		(animal, day, hour, "dark_phase" if hour >= 12 else "light_phase", 2 * day - (hour < 12))
+		for animal in ANIMALS[:2]
+		for day in (1, 2, 3)
+		for hour in range(24)
+	]
+	frame = pl.DataFrame(
+		rows, schema=["animal_id", "day", "hour", "phase", "phase_count"], orient="row"
+	).with_columns(
+		metric=pl.lit("activity"), value=pl.col("day").cast(pl.Float64), exposure=pl.lit(1.0)
+	)
+	with_table = copy.replace(context, _loaded={"feature_df": frame})
+
+	polar = prepare.prep_polar(with_table, (1, 6), ["dark_phase"], "phase_count")
+
+	# Both animals' dark-phase rates run 1, 2, 3, which z-score to a spread of sqrt(1.25).
+	assert polar["sem"].to_list() == pytest.approx([math.sqrt(1.25 / 3)] * 2)
 
 
 # --- events ------------------------------------------------------------------

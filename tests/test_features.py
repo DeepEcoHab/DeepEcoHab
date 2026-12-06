@@ -304,12 +304,10 @@ def test_tunnel_co_presence_reaches_the_features(monkeypatch):
 	assert column_for(result, "pairwise_encounters", "value")["A"] == 1.0
 
 
-def test_undefined_time_is_part_of_the_observed_exposure(monkeypatch):
-	"""Time the analysis cannot place is still time the animal was watched for.
-
-	``observed_hours`` is summed over every position, ``undefined`` included, so the
-	denominator is the animal's whole timeline. Dropping it would inflate every rate for
-	an animal whose antenna reads are patchy.
+def test_undefined_time_counts_for_activity_but_not_company(monkeypatch):
+	"""In ``undefined`` whether the animal had company is unknown, so the social metrics
+	leave that time out; activity needs no company and keeps it, as do the chasing
+	metrics, which belong to no position.
 	"""
 	activity = pl.concat(
 		[
@@ -325,6 +323,8 @@ def test_undefined_time_is_part_of_the_observed_exposure(monkeypatch):
 
 	assert column_for(result, "activity", "value")["A"] == 8.0
 	assert column_for(result, "activity", "exposure")["A"] == 1.0
+	assert column_for(result, "time_alone", "exposure")["A"] == 0.5
+	assert column_for(result, "n_chasing", "exposure")["A"] == 1.0 * PARTNERS
 
 
 def test_a_position_is_exposed_against_the_time_spent_there(monkeypatch):

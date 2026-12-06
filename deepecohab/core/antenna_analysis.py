@@ -296,6 +296,8 @@ def calculate_ranking(recording: Recording, params: AnalysisParams) -> pl.LazyFr
 	mu_trajectory, sigma_trajectory = ranking_algorithm.replay(
 		ranking, zip(matches["winner"], matches["loser"], strict=True)
 	)
+	# The rows each match leaves, not those of its instant: two matches can share one.
+	snapshot = pl.int_range(pl.len()) // len(animals)
 
 	return (
 		matches.lazy()
@@ -308,9 +310,9 @@ def calculate_ranking(recording: Recording, params: AnalysisParams) -> pl.LazyFr
 		.with_columns(ordinal=(pl.col("mu") - 3 * pl.col("sigma")).round(3))
 		.select("animal_id", "mu", "sigma", "ordinal", "datetime", *CALENDAR_COLUMNS)
 	).with_columns(
-		pl.when(pl.col("ordinal") == pl.col("ordinal").max().over("datetime"))
+		pl.when(pl.col("ordinal") == pl.col("ordinal").max().over(snapshot))
 		.then(pl.lit("dominant"))
-		.when(pl.col("ordinal") == pl.col("ordinal").min().over("datetime"))
+		.when(pl.col("ordinal") == pl.col("ordinal").min().over(snapshot))
 		.then(pl.lit("subordinate"))
 		.otherwise(pl.lit("middle"))
 		.cast(pl.Enum(["dominant", "middle", "subordinate"]))
@@ -494,8 +496,9 @@ def calculate_features(recording: Recording, params: AnalysisParams) -> pl.LazyF
 
 	Activity, time alone, time together and encounters are held per position, each
 	exposed against the time spent there, so a rate filtered to some positions reads
-	within them and the positions still sum back to the whole. Chasings belong to no
-	position, so theirs is null.
+	within them and the positions still sum back to the whole. In ``undefined`` whether
+	the animal had company is unknown, so time alone, time together and encounters leave
+	it out; activity, which needs no company, keeps it.
 
 	Durations are held in hours, so a duration metric's rate is a fraction of the time
 	observed and a count metric's rate is a count per hour. Metrics that need a partner
@@ -566,7 +569,8 @@ def calculate_features(recording: Recording, params: AnalysisParams) -> pl.LazyF
 	metrics = [*solo, *(paired if partners else []), *per_detection]
 
 	# observed_hours is the time spent at the row's position, or in all of them when it
-	# has none, so the one exposure rule below serves both halves.
+	# has none, so the one exposure rule below serves both halves. In undefined the
+	# company is unknown, so only activity, which needs none, keeps those rows.
 	placed_rows = (
 		pl.concat([by_position, pairwise_meetings], how="align")
 		.fill_null(0)
@@ -577,6 +581,7 @@ def calculate_features(recording: Recording, params: AnalysisParams) -> pl.LazyF
 			variable_name="metric",
 			value_name="value",
 		)
+		.filter((pl.col("position") != Layout.UNDEFINED) | (pl.col("metric") == "activity"))
 	)
 	unplaced_rows = (
 		pl.concat([observed, n_detections, n_chasing, n_chased], how="align")

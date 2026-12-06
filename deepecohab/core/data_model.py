@@ -78,7 +78,7 @@ def _elapsed(earlier: dt.datetime, later: dt.datetime) -> dt.timedelta:
 	return later.astimezone(dt.UTC) - earlier.astimezone(dt.UTC)
 
 
-def _real_wall_clock(moment: dt.datetime, zone: ZoneInfo) -> dt.datetime:
+def _real_wall_clock(moment: dt.datetime, zone: dt.tzinfo) -> dt.datetime:
 	"""*moment* in *zone*, as a wall clock that zone actually has.
 
 	``combine(date, time, tzinfo=zone)`` and ``replace(tzinfo=zone)`` happily mint a
@@ -281,6 +281,9 @@ class Timeline(BaseModel):
 	phases: dict[Literal["light_phase", "dark_phase"], dt.time]
 	start_from: Literal["light_phase", "dark_phase"]
 	end_with: Literal["light_phase", "dark_phase"]
+	#: True for a wall-clock light timer that follows DST (older RTC rigs); False for lights
+	#: switching every N elapsed hours (Arduino), which keep the start's UTC offset.
+	lights_follow_dst: bool = False
 
 	@model_validator(mode="after")
 	def _check_timeline(self) -> Timeline:
@@ -341,6 +344,17 @@ class Timeline(BaseModel):
 		"""
 		return max(_elapsed(self.experiment_start, self.start_datetime), dt.timedelta(0))
 
+	@property
+	def phase_clock(self) -> dt.tzinfo:
+		"""The clock phases switch on, as ``get_phase`` labels them.
+
+		Lights switching every N elapsed hours keep the experiment start's UTC offset through
+		a DST change; with :attr:`lights_follow_dst` they follow the recording's wall clock.
+		"""
+		if self.lights_follow_dst:
+			return self.recording_timezone
+		return dt.timezone(self.experiment_start.utcoffset() or dt.timedelta(0))
+
 	@computed_field
 	@property
 	def experiment_end(self) -> dt.datetime:
@@ -349,14 +363,13 @@ class Timeline(BaseModel):
 		A phase ends where the other one begins. Like :attr:`experiment_start`, this
 		can fall a little after recording stopped, which leaves the last phase short.
 		"""
-		end = self.end_datetime.astimezone(self.recording_timezone)
+		clock = self.phase_clock
+		end = self.end_datetime.astimezone(clock)
 		closing = next(phase for phase in self.phases if phase != self.end_with)
 		onset = self.phases[closing]
 
 		candidates = [
-			dt.datetime.combine(
-				end.date() + dt.timedelta(days=offset), onset, tzinfo=self.recording_timezone
-			)
+			dt.datetime.combine(end.date() + dt.timedelta(days=offset), onset, tzinfo=clock)
 			for offset in (-1, 0, 1)
 		]
 		nearest = min(candidates, key=lambda moment: abs(_elapsed(end, moment)))
@@ -399,21 +412,20 @@ class Timeline(BaseModel):
 		return self.experiment_start, self.experiment_end
 
 	def phase_boundaries(self) -> list[dt.datetime]:
-		"""Phase switch instants strictly inside the recording, in order."""
-		start, end = self.local_span
+		"""Phase switch instants strictly inside the recording, in order, on :attr:`phase_clock`."""
+		clock = self.phase_clock
+		start, end = (moment.astimezone(clock) for moment in self.local_span)
 		candidates = (
-			dt.datetime.combine(
-				start.date() + dt.timedelta(days=n), hhmm, tzinfo=self.recording_timezone
-			)
+			dt.datetime.combine(start.date() + dt.timedelta(days=n), hhmm, tzinfo=clock)
 			for n in range((end.date() - start.date()).days + 1)
 			for hhmm in set(self.phases.values())
 		)
-		return sorted(b for b in candidates if start < b < end and self._wall_clock_exists(b))
-
-	@staticmethod
-	def _wall_clock_exists(moment: dt.datetime) -> bool:
-		"""False for wall-clock times skipped by a DST jump forward."""
-		return moment.astimezone(dt.UTC).astimezone(moment.tzinfo) == moment
+		return sorted(
+			b.astimezone(self.recording_timezone)
+			for b in candidates
+			# A wall clock skips an onset a spring-forward jumps over; a fixed offset never does.
+			if start < b < end and _real_wall_clock(b, clock) == b
+		)
 
 
 class Bout(BaseModel):
