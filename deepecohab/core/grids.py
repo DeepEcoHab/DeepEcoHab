@@ -19,11 +19,13 @@ def get_phase(recording: Recording, datetime_column: str = "datetime") -> pl.Exp
 	phases = recording.timeline.phases
 	boundaries = sorted((start, name) for name, start in phases.items())
 
-	# Anchored on the experiment start, as get_day and get_hour are, so a phase label
-	# depends only on the instant and not on which frame it arrives in.
-	origin_daylight = recording.timeline.experiment_start.dst() or dt.timedelta(0)
-	daylight_shift = pl.col(datetime_column).dt.dst_offset() - pl.lit(origin_daylight)
-	time_of_day = (pl.col(datetime_column) - daylight_shift).dt.time()
+	# Anchored on the experiment start's offset, as Timeline.phase_clock is, unless the
+	# lights follow the wall clock through DST.
+	time_of_day = pl.col(datetime_column).dt.time()
+	if not recording.timeline.lights_follow_dst:
+		origin_daylight = recording.timeline.experiment_start.dst() or dt.timedelta(0)
+		daylight_shift = pl.col(datetime_column).dt.dst_offset() - pl.lit(origin_daylight)
+		time_of_day = (pl.col(datetime_column) - daylight_shift).dt.time()
 
 	expression = pl.lit(boundaries[-1][1])
 	for start, name in boundaries:

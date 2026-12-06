@@ -405,8 +405,6 @@ def prep_polar(
 	hours_range: tuple[int, int] | None = None,
 ) -> pl.DataFrame:
 	"""Z-score every feature metric onto one comparable polar scale."""
-	n_bins = days_range[1] - days_range[0] + 1
-
 	return (
 		context.table("feature_df")
 		.lazy()
@@ -436,7 +434,7 @@ def prep_polar(
 		.group_by("animal_id", "metric")
 		.agg(
 			pl.mean("z-score").alias("mean"),
-			(pl.std("z-score") / math.sqrt(n_bins)).alias("sem"),
+			(pl.std("z-score") / pl.len().sqrt()).alias("sem"),
 		)
 		.with_columns(
 			(pl.col("mean") - pl.col("sem")).alias("lower"),
@@ -740,25 +738,29 @@ def prep_count_line(
 		hours_range: first and last hour to keep; the zero-fill scaffold is narrowed
 			to match, so a dropped hour is absent rather than a zero bar.
 	"""
-	hours = range(24) if hours_range is None else range(hours_range[0], hours_range[1] + 1)
-
-	join_frame = pl.LazyFrame(
-		product(context.animal_ids, range(days_range[0], days_range[1] + 1), hours),
-		schema=[
-			(animal_column, pl.Enum(context.animal_ids)),
-			(granularity, pl.Int16()),
-			("hour", pl.Int8()),
-		],
+	window = window_filter(days_range, granularity, hours_range)
+	animals = pl.LazyFrame(
+		{animal_column: context.animal_ids}, schema={animal_column: pl.Enum(context.animal_ids)}
+	)
+	# Only the hours each unit has: a phase holds half the day and the last day may be short.
+	cells = (
+		context.table("time_grid")
+		.lazy()
+		.filter(window)
+		.select(granularity, "hour")
+		.unique()
+		.join(animals, how="cross")
+	)
+	counts = (
+		context.table(table)
+		.lazy()
+		.filter(window)
+		.group_by(granularity, "hour", animal_column)
+		.agg(count.alias("count"))
 	)
 
 	return (
-		context.table(table)
-		.lazy()
-		.filter(window_filter(days_range, granularity, hours_range))
-		.group_by(granularity, "hour", animal_column)
-		.agg(count.alias("count"))
-		.join(join_frame, on=[animal_column, "hour", granularity], how="right")
-		.fill_null(0)
+		grids.zero_filled(cells, counts, [granularity, "hour", animal_column])
 		.group_by(x, animal_column)
 		.agg(
 			pl.sum("count").alias("total"),
@@ -883,6 +885,9 @@ def prep_time_per_position(
 			window_filter(days_range, granularity, hours_range),
 			pl.col("position").is_in(positions),
 		)
+		# One row per hour cell: a phase change inside an hour splits it into two rows.
+		.group_by(*{x, "day", "hour"}, "animal_id", "position")
+		.agg(pl.sum("time_in_position"))
 		.group_by([x, "animal_id", "position"])
 		.agg(agg_func)
 		.join(join_frame, on=[x, "position", "animal_id"], how="right")
@@ -979,6 +984,9 @@ def prep_pairwise_sociability(
 		grids.zero_filled(
 			cells, meetings, [*CALENDAR_COLUMNS, "position", "animal_id", "animal_id_2"]
 		)
+		# One row per hour cell: a phase change inside an hour splits it into two rows.
+		.group_by("day", "hour", "animal_id", "animal_id_2", "position")
+		.agg(pl.sum(metric))
 		.group_by(["animal_id", "animal_id_2", "position"], maintain_order=True)
 		.agg(
 			pl.sum(metric).alias("sum"),
@@ -1067,7 +1075,8 @@ def prep_social_stability(
 
 	frame = _proportion_together(context, scope)
 	frame = pl.concat(
-		[frame, frame.rename({"animal_id": "animal_id_2", "animal_id_2": "animal_id"})]
+		[frame, frame.rename({"animal_id": "animal_id_2", "animal_id_2": "animal_id"})],
+		how="diagonal",  # matched by name: the swap leaves the two columns in the other order
 	)
 
 	return (

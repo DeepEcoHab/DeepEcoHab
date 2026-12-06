@@ -139,7 +139,10 @@ def test_end_with_light_ends_at_the_dark_onset():
 
 
 def test_tail_is_measured_in_real_time_across_a_dst_jump():
-	"""The wall clock reads an hour more than elapses over the spring-forward."""
+	"""The lights keep the start's clock, so after the spring-forward their 07:00 onset reads 08:00.
+
+	The tail runs the 5.5 real hours from 01:30 to it, not the 6.5 the wall clock reads.
+	"""
 	line = partial(
 		timeline,
 		at(2023, 3, 20, 20, 0),
@@ -148,7 +151,7 @@ def test_tail_is_measured_in_real_time_across_a_dst_jump():
 		end_with="dark_phase",
 	)
 
-	assert line(at(2023, 3, 26, 1, 30)).unrecorded_tail == dt.timedelta(hours=4, minutes=30)
+	assert line(at(2023, 3, 26, 1, 30)).unrecorded_tail == dt.timedelta(hours=5, minutes=30)
 
 
 def test_analysed_span_runs_from_experiment_start_to_experiment_end():
@@ -381,3 +384,50 @@ def test_origin_inside_a_dst_gap_moves_to_the_clock_that_follows_it():
 		tz=TZ_NAME, start="2023-03-26 12:00:00", finish="2023-03-28 12:00:00", phases=gap
 	)
 	assert grids.build_time_grid(recording).collect().height > 0
+
+
+def test_phases_keep_the_start_clock_across_a_dst_change():
+	"""The lights switch every 12 elapsed hours, so a DST change moves the wall clock, not them.
+
+	After the 2025-10-26 fall-back the midnight light onset reads 23:00. Ending the window
+	at the wall clock's midnight instead left a one-hour phase the timeline did not count.
+	"""
+	recording = strategies.analysis_recording(
+		tz=TZ_NAME,
+		start="2025-10-24 12:00:00",
+		finish="2025-10-31 00:00:00",
+		phases={"light_phase": dt.time(0, 0), "dark_phase": dt.time(12, 0)},
+		start_from="dark_phase",
+		end_with="dark_phase",
+	)
+	line = recording.timeline
+	hours_per_phase = grids.build_time_grid(recording).collect().group_by("phase_count").len()
+
+	assert line.experiment_end == at(2025, 10, 30, 23, 0)
+	assert hours_per_phase["phase_count"].max() == line.phase_range[1] == 13
+	assert (hours_per_phase["len"] == 12).all()
+
+
+def test_lights_that_follow_dst_switch_on_the_wall_clock():
+	"""A wall-clock timer keeps its midnight onset through the fall-back.
+
+	The window then ends at the wall clock's midnight, and the light phase holding the
+	repeated hour runs 13 real hours while the count still matches the timeline's.
+	"""
+	recording = strategies.analysis_recording(
+		tz=TZ_NAME,
+		start="2025-10-24 12:00:00",
+		finish="2025-10-31 00:00:00",
+		phases={"light_phase": dt.time(0, 0), "dark_phase": dt.time(12, 0)},
+		start_from="dark_phase",
+		end_with="dark_phase",
+	)
+	recording.timeline.lights_follow_dst = True
+	line = recording.timeline
+	hours_per_phase = grids.build_time_grid(recording).collect().group_by("phase_count").len()
+
+	assert line.experiment_end == at(2025, 10, 31, 0, 0)
+	assert hours_per_phase["phase_count"].max() == line.phase_range[1] == 13
+	assert sorted(hours_per_phase["len"]) == [12] * 12 + [13]
+	switches = {moment.time() for moment in line.phase_boundaries()}
+	assert switches == {dt.time(0, 0), dt.time(12, 0)}
