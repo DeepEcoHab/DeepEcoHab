@@ -205,7 +205,7 @@ from. Rates are `sum(value) / sum(exposure)` over any grouping; never average ho
 
 | metric | value | exposure | rate reads as |
 |---|---|---|---|
-| `activity` | visits | hours placed | visits per hour |
+| `activity` | visits | hours observed | visits per hour |
 | `time_alone` | hours alone | hours placed | fraction of time alone |
 | `time_together` | hours with others | hours placed × (n_mice − 1) | fraction of time, per partner |
 | `pairwise_encounters` | meetings | hours placed × (n_mice − 1) | meetings per partner-hour |
@@ -215,11 +215,11 @@ from. Rates are `sum(value) / sum(exposure)` over any grouping; never average ho
 
 Dividing by partners keeps cohorts of different sizes comparable. The first four metrics are
 held per position, against the hours spent there; the chasing metrics have a `null` position.
-Time in `undefined` is observed but not placed: it counts toward the chasing metrics' hours
-observed, and the first four leave it out, since whether the animal had company is unknown.
+In `undefined` whether the animal had company is unknown, so `time_alone`, `time_together`
+and `pairwise_encounters` leave that time out ("hours placed"); `activity` keeps it.
 
 The **project table** (`project.generate_project_table()`) stacks every recording's
 `feature_df` with its cohort, plus `recording`, `n_mice`, `position_type` (the cage's
-`cage_type` or `"tunnel"`), and one column per event plus `"Any event"`, reading
+`cage_type`, `"tunnel"` or `"undefined"`), and one column per event plus `"Any event"`, reading
 `"During"`, `"Same hours, other days"` or `"Other hours"`, or `null` for recordings that do not
 declare it.

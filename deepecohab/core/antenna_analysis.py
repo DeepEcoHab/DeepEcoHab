@@ -496,10 +496,9 @@ def calculate_features(recording: Recording, params: AnalysisParams) -> pl.LazyF
 
 	Activity, time alone, time together and encounters are held per position, each
 	exposed against the time spent there, so a rate filtered to some positions reads
-	within them and the positions still sum back to the whole. Time in ``undefined`` is
-	none of theirs - where the animal was, and so whether it had company, is unknown -
-	but it is observed time all the same, so the chasing metrics, which belong to no
-	position and hold a null one, keep it in their exposure.
+	within them and the positions still sum back to the whole. In ``undefined`` whether
+	the animal had company is unknown, so time alone, time together and encounters leave
+	it out; activity, which needs no company, keeps it.
 
 	Durations are held in hours, so a duration metric's rate is a fraction of the time
 	observed and a count metric's rate is a count per hour. Metrics that need a partner
@@ -570,14 +569,10 @@ def calculate_features(recording: Recording, params: AnalysisParams) -> pl.LazyF
 	metrics = [*solo, *(paired if partners else []), *per_detection]
 
 	# observed_hours is the time spent at the row's position, or in all of them when it
-	# has none, so the one exposure rule below serves both halves. Undefined time is
-	# observed but unplaced: with the position unknown, so is the company, so it exposes
-	# only the metrics that belong to no position.
+	# has none, so the one exposure rule below serves both halves. In undefined the
+	# company is unknown, so only activity, which needs none, keeps those rows.
 	placed_rows = (
-		pl.concat(
-			[by_position.filter(pl.col("position") != Layout.UNDEFINED), pairwise_meetings],
-			how="align",
-		)
+		pl.concat([by_position, pairwise_meetings], how="align")
 		.fill_null(0)
 		.with_columns(pl.col(placed).cast(pl.Float64))
 		.unpivot(
@@ -586,6 +581,7 @@ def calculate_features(recording: Recording, params: AnalysisParams) -> pl.LazyF
 			variable_name="metric",
 			value_name="value",
 		)
+		.filter((pl.col("position") != Layout.UNDEFINED) | (pl.col("metric") == "activity"))
 	)
 	unplaced_rows = (
 		pl.concat([observed, n_detections, n_chasing, n_chased], how="align")

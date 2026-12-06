@@ -482,7 +482,6 @@ def test_features_per_position_are_each_position_s_share_of_the_whole(reads):
 	)
 	expected = (
 		tables["activity_df"]
-		.filter(pl.col("position") != Layout.UNDEFINED)
 		.select(
 			*keys,
 			pl.col("visits_to_position").cast(pl.Float64).alias("activity"),
@@ -492,6 +491,7 @@ def test_features_per_position_are_each_position_s_share_of_the_whole(reads):
 		.join(together, on=keys, how="left")
 		.with_columns(pl.col("time_together", "pairwise_encounters").fill_null(0.0))
 		.unpivot(on=PLACED, index=[*keys, "hours_there"], variable_name="metric")
+		.filter((pl.col("position") != Layout.UNDEFINED) | (pl.col("metric") == "activity"))
 		.with_columns(
 			pl.when(pl.col("metric").is_in(PAIRED_PLACED))
 			.then(pl.col("hours_there") * partners)
@@ -527,6 +527,8 @@ def test_features_per_position_are_each_position_s_share_of_the_whole(reads):
 		.with_columns(
 			pl.when(pl.col("metric").is_in(PAIRED_PLACED))
 			.then(pl.col("placed") * partners)
+			.when(pl.col("metric") == "activity")
+			.then(pl.col("observed"))
 			.otherwise(pl.col("placed"))
 		)
 	)

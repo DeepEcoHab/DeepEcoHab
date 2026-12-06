@@ -304,13 +304,10 @@ def test_tunnel_co_presence_reaches_the_features(monkeypatch):
 	assert column_for(result, "pairwise_encounters", "value")["A"] == 1.0
 
 
-def test_undefined_time_is_observed_but_not_placed(monkeypatch):
-	"""Time the analysis cannot place is still time the animal was watched for.
-
-	The chasing metrics belong to no position, so their exposure is the animal's whole
-	timeline, ``undefined`` included. The position metrics leave it out: where the animal
-	was, and so whether it had company, is unknown, and counting that time would read as
-	time spent not alone.
+def test_undefined_time_counts_for_activity_but_not_company(monkeypatch):
+	"""In ``undefined`` whether the animal had company is unknown, so the social metrics
+	leave that time out; activity needs no company and keeps it, as do the chasing
+	metrics, which belong to no position.
 	"""
 	activity = pl.concat(
 		[
@@ -324,8 +321,8 @@ def test_undefined_time_is_observed_but_not_placed(monkeypatch):
 	)
 	result = quiet_hour(monkeypatch, activity)
 
-	assert column_for(result, "activity", "value")["A"] == 6.0
-	assert column_for(result, "activity", "exposure")["A"] == 0.5
+	assert column_for(result, "activity", "value")["A"] == 8.0
+	assert column_for(result, "activity", "exposure")["A"] == 1.0
 	assert column_for(result, "time_alone", "exposure")["A"] == 0.5
 	assert column_for(result, "n_chasing", "exposure")["A"] == 1.0 * PARTNERS
 

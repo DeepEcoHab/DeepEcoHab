@@ -1401,9 +1401,9 @@ class Project(BaseModel):
 		count from each recording's own experiment start, so the same day and hour mark
 		the same point of the experiment in every row.
 
-		``position_type`` names what each row's position is - its cage's ``cage_type`` or
-		``"tunnel"`` - so positions compare across recordings whose layouts name them
-		differently. It is null for rows with no position.
+		``position_type`` names what each row's position is - its cage's ``cage_type``,
+		``"tunnel"`` or ``undefined`` - so positions compare across recordings whose
+		layouts name them differently. It is null for rows with no position.
 
 		Recordings of different lengths contribute the days they have; nothing is padded
 		or truncated to match.
