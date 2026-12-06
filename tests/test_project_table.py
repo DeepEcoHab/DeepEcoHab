@@ -131,7 +131,7 @@ def test_enums_are_widened_to_strings(project):
 
 
 def test_position_type_names_what_each_position_is(project):
-	"""Cages carry their cage type, tunnels "tunnel" and unplaced time stays undefined."""
+	"""Cages carry their cage type, tunnels "tunnel", and undefined stays undefined."""
 	table = project.generate_project_table().collect()
 	layout = project.recordings[0].layout
 	types = dict(table.select("position", "position_type").unique().iter_rows())

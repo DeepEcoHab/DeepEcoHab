@@ -112,7 +112,7 @@ with a list of what differs.
 
 | section | rules |
 |---|---|
-| timeline | Datetimes carry their UTC offset; `recording_timezone` is an IANA name. `phases` gives each phase's onset. The experiment starts at the `start_from` onset nearest to `start_datetime` and ends where the `end_with` phase closes nearest to `end_datetime`. Data outside is left out; a gap of more than an hour warns. |
+| timeline | Datetimes carry their UTC offset; `recording_timezone` is an IANA name. `phases` gives each phase's onset. The experiment starts at the `start_from` onset nearest to `start_datetime` and ends where the `end_with` phase closes nearest to `end_datetime`. Data outside is left out; a gap of more than an hour warns. Phases switch every 24 elapsed hours, keeping the start's UTC offset through a DST change; set `lights_follow_dst: true` for a light timer that follows the wall clock. |
 | cohort | Every animal field is required except `subject_name` and `treatment`. Text fields may not be empty. `tag` is the RFID tag in `animal_id`. |
 | layout | `antenna_combinations` maps two consecutive reads, `"<previous>_<current>"`, to where the animal was between them: a cage, or a directional tunnel such as `c1_c2`. Unlisted pairs resolve to `undefined`. `tunnels_map` names each directional tunnel's tunnel. |
 | events | Optional. Each has a unique `name`, a `description` and `bouts` from `start` to `end`. A bout's `position` lists the cages or tunnels it happened in; without one it applies to the whole habitat. Bouts must fall inside the analysed window, and bouts of one event may not overlap. |
@@ -153,11 +153,11 @@ Polars `Duration`s: `pl.col("time_in_position").dt.total_seconds()`.
 |---|---|---|
 | `animals` | animal | cohort metadata, plus `age` at the start |
 | `main_df` | antenna read | `position`, `time_spent` since the previous read |
-| `padded_df` | minute-long piece of a visit | as `main_df`; `interpolated` marks all but the first piece |
+| `padded_df` | piece of a visit within one hour cell | as `main_df`; `interpolated` marks all but the first piece |
 | `time_grid` | hour of the recording (two rows where a phase boundary falls inside it) | the calendar columns only |
 | `phase_durations` | phase occurrence | `duration` |
 | `event_bouts` | event bout × hour it overlaps | `event`, `position`, `start`, `end` |
-| `recording_quality` | animal × antenna | `detected`, `missed`, `miss_rate` |
+| `recording_quality` | animal × antenna | `correct`, `interpolated`, `bad`, `miss_rate` |
 | `activity_df` | hour × animal × position | `time_in_position`, `visits_to_position`, `time_alone` |
 | `match_df` | chasing event | `winner`, `loser`, `position`, `chasing_length` |
 | `chasings_df` | hour × chaser × chased × tunnel | `chasings` |
@@ -206,18 +206,20 @@ from. Rates are `sum(value) / sum(exposure)` over any grouping; never average ho
 | metric | value | exposure | rate reads as |
 |---|---|---|---|
 | `activity` | visits | hours observed | visits per hour |
-| `time_alone` | hours alone | hours observed | fraction of time alone |
-| `time_together` | hours with others | hours observed × (n_mice − 1) | fraction of time, per partner |
-| `pairwise_encounters` | meetings | hours observed × (n_mice − 1) | meetings per partner-hour |
+| `time_alone` | hours alone | hours placed | fraction of time alone |
+| `time_together` | hours with others | hours placed × (n_mice − 1) | fraction of time, per partner |
+| `pairwise_encounters` | meetings | hours placed × (n_mice − 1) | meetings per partner-hour |
 | `n_chasing` | chases as chaser | hours observed × (n_mice − 1) | chases per partner-hour |
 | `n_chased` | chases as chased | hours observed × (n_mice − 1) | chases per partner-hour |
 | `n_chasing_per_detection` | chases as chaser | antenna reads | chases per read |
 
 Dividing by partners keeps cohorts of different sizes comparable. The first four metrics are
-held per position; the chasing metrics have a `null` position.
+held per position, against the hours spent there; the chasing metrics have a `null` position.
+In `undefined` whether the animal had company is unknown, so `time_alone`, `time_together`
+and `pairwise_encounters` leave that time out ("hours placed"); `activity` keeps it.
 
 The **project table** (`project.generate_project_table()`) stacks every recording's
 `feature_df` with its cohort, plus `recording`, `n_mice`, `position_type` (the cage's
-`cage_type`, `"tunnel"` or `undefined`), and one column per event plus `"Any event"`, reading
+`cage_type`, `"tunnel"` or `"undefined"`), and one column per event plus `"Any event"`, reading
 `"During"`, `"Same hours, other days"` or `"Other hours"`, or `null` for recordings that do not
 declare it.

@@ -302,7 +302,7 @@ def cage_preference_evolution(
 		"the average with a shaded standard-error band. The side panel shows each line's total "
 		"or spread."
 	),
-	requires=("main_df", "animals"),
+	requires=("main_df", "time_grid", "animals"),
 	dynamic_choices=BY_COHORT,
 )
 def activity_line(
@@ -345,7 +345,7 @@ def activity_line(
 		"same tunnel within a set time window. Counts per hour are folded onto the hours of the "
 		"day or onto days/phases; mean adds a shaded standard-error band."
 	),
-	requires=("chasings_df", "animals"),
+	requires=("chasings_df", "time_grid", "animals"),
 	dynamic_choices=BY_COHORT,
 )
 def chasings_line(
