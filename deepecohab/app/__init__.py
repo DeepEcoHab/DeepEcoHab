@@ -35,6 +35,7 @@ _ACCENT = [
 def create_app() -> Dash:
 	"""Build the Dash application; call once per process."""
 	# DMC 3 needs React 19; Dash 4.5 ships it but still defaults to 18.
+	# TODO(KonradDanielewski): drop this private-API pin, see https://github.com/DeepEcoHab/DeepEcoHab/issues/88
 	_dash_renderer._set_react_version("19.2.4")
 	app = Dash(__name__, use_pages=True, suppress_callback_exceptions=True, title="DeepEcoHab")
 	app.layout = _layout()
