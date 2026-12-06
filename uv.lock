@@ -402,7 +402,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "dash", marker = "extra == 'app'", specifier = ">=4" },
+    { name = "dash", marker = "extra == 'app'", specifier = ">=4.5.1" },
     { name = "dash-mantine-components", marker = "extra == 'app'", specifier = ">=2.8.0" },
     { name = "deepecohab", extras = ["app", "notebook", "test", "docs"], marker = "extra == 'dev'" },
     { name = "diskcache", marker = "extra == 'app'" },

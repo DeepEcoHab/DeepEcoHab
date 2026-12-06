@@ -754,47 +754,6 @@ console.log("ok");
 )
 
 
-_PATCH_HARNESS = """
-global.window = {};
-const {readFileSync} = require("fs");
-const fakeStore = (hashes) => {
-	const seen = [];
-	const dispatch = (action) => (seen.push(action.type), action);
-	return {seen, getState: () => ({layoutHashes: hashes}), dispatch};
-};
-const early = fakeStore({"0,props,children,1": {hash: 1}});
-window.dash_stores = [early];
-eval(readFileSync(process.argv[2], "utf8"));
-const late = fakeStore({});
-window.dash_stores.push(late);
-
-const reset = (path) => ({type: "RESET_COMPONENT_STATE", payload: {itempath: path}});
-early.dispatch(reset(["0", "props", "children", 2]));
-early.dispatch(reset(["0", "props", "children"]));
-early.dispatch({type: "ON_PROP_CHANGE", payload: {}});
-late.dispatch(reset(["0"]));
-const want = JSON.stringify([["RESET_COMPONENT_STATE", "ON_PROP_CHANGE"], []]);
-const got = JSON.stringify([early.seen, late.seen]);
-if (got !== want) throw new Error(got + " !== " + want);
-console.log("ok");
-"""
-
-
-def test_renderer_patch_drops_only_resets_with_nothing_to_reset(tmp_path):
-	patch = CLIENTSIDE_JS.with_name("renderer_patch.js")
-	script = tmp_path / "patch.js"
-	script.write_text(_PATCH_HARNESS, encoding="utf-8")
-	result = subprocess.run(
-		["node", str(script), str(patch)],
-		capture_output=True,
-		text=True,
-		encoding="utf-8",
-		check=False,
-	)
-	assert result.returncode == 0, result.stderr
-	assert result.stdout.strip() == "ok"
-
-
 def test_format_draws_and_clears(tmp_path):
 	import plotly.express as px
 	import polars as pl
