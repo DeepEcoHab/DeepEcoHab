@@ -192,9 +192,15 @@ READ_LOOKS: frozendict[str, str] = frozendict(
 #: --k-measure / --k-dim / --k-time and --ink-3; mid-luminance, so shared by both themes.
 EVENT_LOOKS: list[str] = ["#e38c5f", "#72a4e4", "#45bd9e", "#7b8988"]
 
+
+def neutral(opacity: float = 1) -> str:
+	"""--ink-3 at ``opacity``: the grey for what is not data, legible on either ground."""
+	return f"rgba(123, 137, 136, {opacity})"
+
+
 #: The wash over the data where any event ran: --ink-3 at a strength that reads on either
 #: ground, one neutral for every event, so overlapping events darken rather than mix hues.
-EVENT_TINT = "rgba(123, 137, 136, 0.16)"
+EVENT_TINT = neutral(0.16)
 
 #: Trace defaults every theme shares: a bare line is a smooth curve with no markers.
 _DATA = {"scatter": [{"mode": "lines", "line": {"shape": "spline"}}]}

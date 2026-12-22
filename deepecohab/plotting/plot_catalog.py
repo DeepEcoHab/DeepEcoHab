@@ -25,7 +25,7 @@ from deepecohab.plotting.context import (
 )
 from deepecohab.plotting.durations import Unit
 from deepecohab.plotting.registry import Figure, PlotRegistry, plotted
-from deepecohab.plotting.theme import sample_palette
+from deepecohab.plotting.theme import neutral, sample_palette
 
 PHASES = ("light_phase", "dark_phase")
 BY_COHORT = frozendict({"color_by": available_attributes})
@@ -913,7 +913,7 @@ def habitat_occupancy(
 	# keeps one colour across the dashboard. Tunnels and undefined are not cages and stay
 	# out of the hue budget: one neutral band for transit, a hatched one for no place.
 	colors = dict(zip(context.cages, sample_palette(len(context.cages)), strict=True))
-	colors |= {"tunnels": "rgba(123, 137, 136, 0.5)", Layout.UNDEFINED: "rgba(123, 137, 136, 0.22)"}
+	colors |= {"tunnels": neutral(0.5), Layout.UNDEFINED: neutral(0.22)}
 	order = [*context.cages, "tunnels", Layout.UNDEFINED]
 
 	figure = plot_factory.plot_occupancy_ribbon(frame, order, colors, granularity, spans)

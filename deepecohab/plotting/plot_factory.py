@@ -21,6 +21,7 @@ from deepecohab.plotting.theme import (
 	LAGOON,
 	PHASE_BAND,
 	READ_LOOKS,
+	neutral,
 	sample_palette,
 )
 
@@ -1258,11 +1259,11 @@ def plot_social_stability(frame: pl.DataFrame, mapping: ColorMapping) -> Figure:
 #: in every recording and a dead antenna cannot wash out a weak one.
 QUALITY_CAP = 20
 
-#: Cells with too few passes to judge: a neutral that reads on either ground.
-_UNJUDGED = "rgba(123, 137, 136, 0.22)"
+#: Cells with too few passes to judge.
+_UNJUDGED = neutral(0.22)
 
 #: The hatch over an animal's silence, the same neutral at full strength.
-_SILENT = "rgb(123, 137, 136)"
+_SILENT = neutral()
 
 
 def plot_quality_timeline(

@@ -641,6 +641,17 @@ def _span(delta: dt.timedelta, rounding=math.ceil) -> str:
 	return " ".join(f"{n}{unit}" for n, unit in ((hours, "h"), (minutes, "m")) if n) or "0m"
 
 
+def _moment(moment: dt.datetime) -> str:
+	return f"{moment.day} {moment:%b %H:%M}"
+
+
+def _closing(onset: dt.datetime, offset: dt.datetime, rounding=math.ceil) -> tuple[str, str]:
+	"""When a stretch ends, dated only when not on the day it began, and how long it lasts."""
+	ends = f"{offset:%H:%M}" if offset.date() == onset.date() else _moment(offset)
+	# In UTC: subtracted in their own zone, a DST change between them would be lost.
+	return ends, _span(offset.astimezone(dt.UTC) - onset.astimezone(dt.UTC), rounding)
+
+
 def _window_note(gap: dt.timedelta, text: str, hover: str) -> html.Span:
 	"""A gap off the phase grid, as a warning badge once it is as long as adding one warns of."""
 	if gap > LEAD_WARNING_THRESHOLD:
@@ -743,12 +754,8 @@ def _interruption_strip(
 		onset: dt.datetime, offset: dt.datetime, color: str, meaning: str, text: str | None = None
 	) -> html.Span:
 		onset, offset = onset.astimezone(zone), offset.astimezone(zone)
-		# In UTC: subtracted in their own zone, a DST change between them would be lost.
-		length = _span(offset.astimezone(dt.UTC) - onset.astimezone(dt.UTC), round)
-		title = (
-			f"{day_phase(onset)}\n{onset.day} {onset:%b %H:%M} → "
-			f"{offset.day} {offset:%b %H:%M} ({length})\n{meaning}"
-		)
+		ends, length = _closing(onset, offset, round)
+		title = f"{day_phase(onset)}\n{_moment(onset)} → {ends} ({length})\n{meaning}"
 		return bar(onset, offset, color, title, text)
 
 	lanes = []
@@ -880,15 +887,10 @@ def _events_card_children(recording: Recording) -> list:
 			where = ", ".join(map(_human, bout.position)) if bout.position else "Whole habitat"
 			who = ", ".join(labels[tag] for tag in bout.animals) if bout.animals else "All animals"
 			if bout.end is None:
-				ends, duration, ran = "—", "Point", f"{onset.day} {onset:%b %H:%M}"
+				ends, duration, ran = "—", "Point", _moment(onset)
 			else:
-				duration = _span(offset.astimezone(dt.UTC) - onset.astimezone(dt.UTC))
-				ends = (
-					f"{offset:%H:%M}"
-					if offset.date() == onset.date()
-					else f"{offset.day} {offset:%b %H:%M}"
-				)
-				ran = f"{onset.day} {onset:%b %H:%M} → {ends} ({duration})"
+				ends, duration = _closing(onset, offset)
+				ran = f"{_moment(onset)} → {ends} ({duration})"
 			bars.append(
 				bar(
 					onset,
@@ -902,7 +904,7 @@ def _events_card_children(recording: Recording) -> list:
 					[
 						html.Td(when),
 						html.Td(
-							f"{onset.day} {onset:%b %H:%M}",
+							_moment(onset),
 							title=f"{onset:%a} {onset.day} {onset:%b %Y, %H:%M:%S} ({zone})",
 						),
 						html.Td(
