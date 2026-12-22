@@ -11,7 +11,7 @@ from dash._utils import AttributeDict
 from dash.exceptions import PreventUpdate
 
 from deepecohab.app import components, services
-from deepecohab.core.data_model import Bout, Cage, Event, Layout, Tunnel
+from deepecohab.core.data_model import Boundary, Bout, Cage, Event, Layout, Tunnel
 
 # The page module calls dash.register_page at import time, which needs an app to register
 # against; pages_folder="" keeps this one from re-importing the whole pages package.
@@ -277,6 +277,19 @@ def test_a_plot_prevented_from_updating_stays_prevented(monkeypatch):
 
 	with pytest.raises(PreventUpdate):
 		recording._build_plot("activity-bar", {}, True, "light")
+
+
+def test_a_gap_over_a_clock_change_counts_the_hours_that_passed():
+	"""20:00 to 08:00 is 13 h on the night the clocks go back."""
+	gap = Boundary(
+		start=strategies.at(2023, 10, 28, 20, tz="Europe/Warsaw"),
+		end=strategies.at(2023, 10, 29, 8, tz="Europe/Warsaw"),
+		kind="confirmed_DAQ_inactive",
+	)
+
+	_, _, note = recording._gap_tile([gap])
+
+	assert "13h lost" in str(note)
 
 
 def test_a_cage_no_tunnel_reaches_is_not_a_habitat():

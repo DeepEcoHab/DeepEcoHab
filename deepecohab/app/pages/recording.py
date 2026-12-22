@@ -690,7 +690,10 @@ def _gap_tile(gaps: list[Boundary]) -> tuple:
 	"""
 	if not gaps:
 		return ("Recording gaps", "0", html.Span("recorded without a break", className="deh-sub"))
-	lost = sum((gap.end - gap.start for gap in gaps), dt.timedelta())
+	# In UTC: subtracted in their own zone, a DST change between them would be lost.
+	lost = sum(
+		(gap.end.astimezone(dt.UTC) - gap.start.astimezone(dt.UTC) for gap in gaps), dt.timedelta()
+	)
 	failed = sum(gap.kind != "confirmed_DAQ_inactive" for gap in gaps)
 	text = f"{_span(lost)} lost"
 	note = html.Span(text, className="deh-sub")
