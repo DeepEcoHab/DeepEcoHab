@@ -44,7 +44,7 @@ from deepecohab.plotting import (
 from deepecohab.plotting.animals import resolve_colors, subject_labels
 from deepecohab.plotting.plot_catalog import PHASES
 from deepecohab.plotting.plot_factory import FACETS_PER_LINE
-from deepecohab.plotting.prepare import READ_KINDS
+from deepecohab.plotting.prepare import QUALITY_BIN_HOURS, READ_KINDS
 from deepecohab.plotting.registry import Figure
 from deepecohab.plotting.theme import COLORSCALES, EVENT_LOOKS, PALETTES
 
@@ -84,7 +84,7 @@ _OPTION_LABELS = frozendict({"agg": "Aggregate", "edge_cutoff": "Hide edges belo
 #: A control the recording has no use for is hidden, not dropped: its callbacks take it as an
 #: Input, and Dash throws on a callback whose inputs are only partly in the layout.
 _HIDDEN = {"display": "none"}
-#: Height of the Position-unknown table, matching the heatmap it shares a grid row with.
+#: Height the Position-unknown table scrolls past.
 _MISSING_TABLE_H = 430
 #: (id, label, cells); a cell is (plot, column span of 12, height px[, grid rows]).
 #: "cohort", "events", "overview-summary" and "quality-summary" are computed cards, not
@@ -101,8 +101,8 @@ _SECTIONS = [
 			("quality-summary", 12, 0),
 			("habitat", 5, 500),
 			("quality-antenna", 7, 500),
-			("quality-heatmap", 5, 430),
-			("quality-missing", 7, _MISSING_TABLE_H),
+			("quality-timeline", 12, 430),
+			("quality-missing", 12, _MISSING_TABLE_H),
 		],
 	),
 	(
@@ -569,18 +569,21 @@ def _quality_summary_children(context: PlotContext) -> list:
 		"interpolated them or they stay unresolved: an animal that turns up at an antenna "
 		"the layout does not join to its previous one crossed antennas that never fired.",
 	)
-	if "recording_quality" not in context:
-		return [header, _needs("recording_quality")]
-
 	assert context.recording is not None
+	gaps = context.recording.analysed_gaps()
+	# From the raw reads alone, so it shows before analysis too.
+	strip = _interruption_strip(context.recording.timeline, gaps, context.silences.to_dicts())
+	if "antenna_passes" not in context:
+		return [header, _needs("antenna_passes"), strip, _silence_warning(context)]
+
 	quality = summaries.quality_summary(context)
 	tiles = [
-		("Missed passes", f"{quality['miss']:.2f}%", None),
 		(
-			"Correct reads",
-			f"{quality['correct']:,}",
+			"Missed passes",
+			f"{quality['miss']:.2f}%",
 			html.Span(
-				f"{quality['interpolated']:,} interpolated · {quality['bad']:,} bad",
+				f"{quality['correct']:,} correct · {quality['interpolated']:,} interpolated · "
+				f"{quality['bad']:,} bad",
 				className="deh-sub",
 			),
 		),
@@ -588,10 +591,46 @@ def _quality_summary_children(context: PlotContext) -> list:
 	if "activity_df" in context and "phase_durations" in context:
 		share = services.missing_time(context)["mean_share"]
 		tiles.insert(0, ("Position unknown", f"{share:.2f}%", _quality_badge(share)))
-	gaps = context.recording.analysed_gaps()
+	tiles += _weakest_tiles(context)
 	tiles += [*_window_tiles(context.recording.timeline), _gap_tile(gaps)]
-	strip = _gap_strip(context.recording.timeline, gaps) if gaps else None
-	return [header, _tiles(tiles), strip]
+	return [header, _tiles(tiles), strip, _silence_warning(context)]
+
+
+def _silence_warning(context: PlotContext) -> html.P | None:
+	"""What a silent animal does to the results, spelled out; None when none went silent."""
+	if context.silences.is_empty():
+		return None
+	return html.P(
+		[
+			icon("alert-triangle", size=16),
+			html.Span(
+				"A silent animal still counts as a partner, so its cage-mates' rates per partner "
+				"(time together, encounters, chasing) read too low while it is silent, and so do "
+				"its own chasing rates. It may be gone, or only its transponder. If you know the "
+				"cause, record it in the animal's notes."
+			),
+		],
+		className="deh-silence-warning",
+	)
+
+
+def _weakest_tiles(context: PlotContext) -> list:
+	"""The worst antenna and the worst tag, whichever of them the timeline is not showing."""
+	weakest = summaries.weakest_links(context)
+	tiles = []
+	if antenna := weakest["antenna"]:
+		note = f"{antenna['miss_rate']:.1f}% missed"
+		if antenna["peak_rate"] is not None:
+			note += (
+				f" · up to {antenna['peak_rate']:.0f}% in {QUALITY_BIN_HOURS} hours, "
+				f"day {antenna['peak_day']}"
+			)
+		tiles.append(("Worst antenna", antenna["antenna"], html.Span(note, className="deh-sub")))
+	if animal := weakest["animal"]:
+		note = f"{animal['excess_rate']:.1f}% missed beyond its antennas"
+		tag = html.Span(animal["animal_id"], className="deh-tile-tag")
+		tiles.append(("Worst tag", tag, html.Span(note, className="deh-sub")))
+	return tiles
 
 
 def _tiles(rows: list) -> html.Div:
@@ -618,6 +657,17 @@ def _span(delta: dt.timedelta, rounding=math.ceil) -> str:
 	"""
 	hours, minutes = divmod(rounding(delta / dt.timedelta(minutes=1)), 60)
 	return " ".join(f"{n}{unit}" for n, unit in ((hours, "h"), (minutes, "m")) if n) or "0m"
+
+
+def _moment(moment: dt.datetime) -> str:
+	return f"{moment.day} {moment:%b %H:%M}"
+
+
+def _closing(onset: dt.datetime, offset: dt.datetime, rounding=math.ceil) -> tuple[str, str]:
+	"""When a stretch ends, dated only when not on the day it began, and how long it lasts."""
+	ends = f"{offset:%H:%M}" if offset.date() == onset.date() else _moment(offset)
+	# In UTC: subtracted in their own zone, a DST change between them would be lost.
+	return ends, _span(offset.astimezone(dt.UTC) - onset.astimezone(dt.UTC), rounding)
 
 
 def _window_note(gap: dt.timedelta, text: str, hover: str) -> html.Span:
@@ -706,41 +756,56 @@ def _gap_tile(gaps: list[Boundary]) -> tuple:
 	return ("Recording gaps", str(len(gaps)), note)
 
 
-def _gap_strip(line: Timeline, gaps: list[Boundary]) -> html.Div:
-	"""Each gap as a bar on the phase-tinted strip the events card draws, coloured by kind."""
+def _interruption_strip(
+	line: Timeline, gaps: list[Boundary], silences: list[dict]
+) -> html.Div | None:
+	"""Recording gaps, then a lane per animal that stopped being read, on the events card's strip.
+
+	None when there is neither.
+	"""
+	if not gaps and not silences:
+		return None
 	zone = line.recording_timezone
-	place, day_phase, band, axis = _strip_scale(line)
-	bars = []
-	for gap in gaps:
-		meaning = _GAP_KINDS[gap.kind]
-		onset, offset = gap.start.astimezone(zone), gap.end.astimezone(zone)
-		bars.append(
-			html.Span(
-				className="deh-ev-bar",
-				style={
-					**place(onset, offset),
-					"background": "var(--bad)",
-				},
-				title=(
-					f"{day_phase(onset)}\n{onset.day} {onset:%b %H:%M} → "
-					f"{offset.day} {offset:%b %H:%M} ({_span(gap.end - gap.start)})\n{meaning}"
-				),
+	day_phase, bar, lane, axis = _strip_parts(line)
+
+	def stretch(onset: dt.datetime, offset: dt.datetime, color: str, meaning: str) -> html.Span:
+		onset, offset = onset.astimezone(zone), offset.astimezone(zone)
+		ends, length = _closing(onset, offset, round)
+		title = f"{day_phase(onset)}\n{_moment(onset)} → {ends} ({length})\n{meaning}"
+		return bar(onset, offset, color, title)
+
+	lanes = []
+	if gaps:
+		lanes += lane(
+			"Gaps",
+			[stretch(gap.start, gap.end, "var(--bad)", _GAP_KINDS[gap.kind]) for gap in gaps],
+		)
+	by_animal: dict[str, list[html.Span]] = {}
+	for row in silences:
+		meaning = "Never read again." if row["to_end"] else "Then read again."
+		if row["reads"]:
+			meaning = f"{row['reads']} stray reads in between. {meaning}"
+		by_animal.setdefault(row["animal_id"], []).append(
+			stretch(
+				row["start"],
+				row["end"],
+				"var(--warn)",
+				meaning,
 			)
 		)
-	lane = [
-		html.Span("Gaps", className="deh-ev-label"),
-		html.Div(bars, className="deh-ev-track", style={"background": band(False)}),
-	]
-	return html.Div([*lane, *axis], className="deh-ev-strip")
+	for animal, bars in by_animal.items():
+		label = [html.Span(animal, className="deh-mono"), html.Span("silent", className="deh-sub")]
+		lanes += lane(label, bars)
+	return html.Div([*lanes, *axis], className="deh-ev-strip")
 
 
-def _strip_scale(line: Timeline) -> tuple:
-	"""A strip across the analysed window, as ``(place, day_phase, band, axis)``.
+def _strip_parts(line: Timeline) -> tuple:
+	"""What a strip across the analysed window is built of, as ``(day_phase, bar, lane, axis)``.
 
-	``place`` positions a bar from onset to offset, held 3px off the track's rounded ends so
-	one at the recording's start or end does not sit flush with them. ``day_phase`` names a
-	moment's day and phase, ``band`` tints a lane by phase and ``axis`` is the Day row that
-	closes the strip.
+	``day_phase`` names a moment's day and phase. ``bar`` draws a stretch from onset to
+	offset, held 3px off the track's rounded ends so one at the recording's start or end does
+	not sit flush with them. ``lane`` is a label and its bars on a track tinted by phase, and
+	``axis`` the Day row that closes the strip.
 	Days and phases are counted the way the window slider counts them: 24 elapsed hours from
 	the experiment start.
 	"""
@@ -756,11 +821,16 @@ def _strip_scale(line: Timeline) -> tuple:
 	def at(moment: dt.datetime) -> float:
 		return 100 * ((moment.astimezone(dt.UTC) - origin) / length)
 
-	def place(onset: dt.datetime, offset: dt.datetime) -> dict:
-		return {
-			"left": f"max(3px, {at(onset):.3f}%)",
-			"right": f"max(3px, {100 - at(offset):.3f}%)",
-		}
+	def bar(onset: dt.datetime, offset: dt.datetime, color: str, title: str) -> html.Span:
+		return html.Span(
+			className="deh-ev-bar",
+			style={
+				"left": f"max(3px, {at(onset):.3f}%)",
+				"right": f"max(3px, {100 - at(offset):.3f}%)",
+				"background": color,
+			},
+			title=title,
+		)
 
 	def day_phase(moment: dt.datetime) -> str:
 		day = (moment.astimezone(dt.UTC) - origin) // dt.timedelta(days=1) + 1
@@ -775,6 +845,12 @@ def _strip_scale(line: Timeline) -> tuple:
 			for (_, phase), (lo, hi) in zip(stretches, pairwise(edges), strict=True)
 		)
 		return f"linear-gradient(90deg, {stops})"
+
+	def lane(label: str | list, bars: list[html.Span], title: str | None = None) -> list:
+		return [
+			html.Span(label, className="deh-ev-label", title=title),
+			html.Div(bars, className="deh-ev-track", style={"background": band(False)}),
+		]
 
 	days = line.days_range[1]
 	step = 2 if days > 12 else 1
@@ -791,7 +867,7 @@ def _strip_scale(line: Timeline) -> tuple:
 			className="deh-ev-axis",
 		),
 	]
-	return place, day_phase, band, axis
+	return day_phase, bar, lane, axis
 
 
 def _events_card_children(recording: Recording) -> list:
@@ -803,7 +879,7 @@ def _events_card_children(recording: Recording) -> list:
 	was applied to is a column of its own, shown once any bout names them.
 	"""
 	zone = recording.timeline.recording_timezone
-	place, day_phase, band, axis = _strip_scale(recording.timeline)
+	day_phase, bar, lane, axis = _strip_parts(recording.timeline)
 
 	labels = subject_labels(
 		{animal.tag: animal.subject_name for animal in recording.cohort.animals}
@@ -821,25 +897,16 @@ def _events_card_children(recording: Recording) -> list:
 			where = ", ".join(map(_human, bout.position)) if bout.position else "Whole habitat"
 			who = ", ".join(labels[tag] for tag in bout.animals) if bout.animals else "All animals"
 			if bout.end is None:
-				ends, duration, ran = "—", "Point", f"{onset.day} {onset:%b %H:%M}"
+				ends, duration, ran = "—", "Point", _moment(onset)
 			else:
-				duration = _span(offset.astimezone(dt.UTC) - onset.astimezone(dt.UTC))
-				ends = (
-					f"{offset:%H:%M}"
-					if offset.date() == onset.date()
-					else f"{offset.day} {offset:%b %H:%M}"
-				)
-				ran = f"{onset.day} {onset:%b %H:%M} → {ends} ({duration})"
+				ends, duration = _closing(onset, offset)
+				ran = f"{_moment(onset)} → {ends} ({duration})"
 			bars.append(
-				html.Span(
-					className="deh-ev-bar",
-					style={
-						**place(onset, offset),
-						"background": color,
-					},
-					title="\n".join(
-						[f"{name} · {when}", ran, where, *([who] if named_animals else [])]
-					),
+				bar(
+					onset,
+					offset,
+					color,
+					"\n".join([f"{name} · {when}", ran, where, *([who] if named_animals else [])]),
 				)
 			)
 			rows.append(
@@ -847,7 +914,7 @@ def _events_card_children(recording: Recording) -> list:
 					[
 						html.Td(when),
 						html.Td(
-							f"{onset.day} {onset:%b %H:%M}",
+							_moment(onset),
 							title=f"{onset:%a} {onset.day} {onset:%b %Y, %H:%M:%S} ({zone})",
 						),
 						html.Td(
@@ -863,17 +930,11 @@ def _events_card_children(recording: Recording) -> list:
 				)
 			)
 
-		lanes += [
-			html.Span(
-				[
-					html.Span(className="deh-dot", style={"background": color}),
-					html.Span(name, className="deh-ev-name"),
-				],
-				className="deh-ev-label",
-				title=name,
-			),
-			html.Div(bars, className="deh-ev-track", style={"background": band(False)}),
+		label = [
+			html.Span(className="deh-dot", style={"background": color}),
+			html.Span(name, className="deh-ev-name"),
 		]
+		lanes += lane(label, bars, name)
 		groups.append(
 			html.Tbody(
 				[
@@ -946,7 +1007,7 @@ def _quality_missing_children(context: PlotContext, color_by: str) -> list:
 		"passes were caught.",
 		maximize=True,
 	)
-	needed = ("activity_df", "phase_durations", "recording_quality")
+	needed = ("activity_df", "phase_durations", "antenna_passes")
 	missing = [table for table in needed if table not in context]
 	if missing:
 		return [header, _needs(*missing), html.Footer(_reads(needed), className="deh-card-foot")]
@@ -1009,8 +1070,7 @@ def _quality_missing_children(context: PlotContext, color_by: str) -> list:
 	)
 	return [
 		header,
-		# Capped to the heatmap beside it, and scrolled past that, rather than letting a
-		# large cohort set the height of the whole grid row.
+		# Capped, and scrolled past that, rather than letting a large cohort stretch the page.
 		html.Div(table, className="deh-cohort-table", style={"maxHeight": f"{_MISSING_TABLE_H}px"}),
 		html.Footer(_reads(needed), className="deh-card-foot"),
 	]
@@ -1035,9 +1095,9 @@ def _habitat_card_children(context: PlotContext, height: int) -> list:
 	# quality table to band them by.
 	antenna_stats = None
 	reads = ("layout",)
-	if "recording_quality" in context:
+	if "antenna_passes" in context:
 		antenna_stats = summaries.quality_summary(context)["antenna_stats"]
-		reads = ("layout", "recording_quality")
+		reads = ("layout", "antenna_passes")
 
 	return [
 		header,
@@ -1563,6 +1623,7 @@ def _cohort_card_children(context: PlotContext, color_by: str) -> list:
 		return [header, _needs("animals")]
 
 	mapping, animals = resolve_colors(context, color_by), context.animals.sort("animal_id")
+	silent = set(context.silences["animal_id"])
 	table = html.Table(
 		[
 			html.Thead(
@@ -1590,7 +1651,19 @@ def _cohort_card_children(context: PlotContext, color_by: str) -> list:
 									style={"background": mapping.by_animal[row["animal_id"]]},
 								)
 							),
-							html.Td(row["animal_id"], className="deh-mono"),
+							html.Td(
+								[
+									row["animal_id"],
+									html.Span(
+										icon("alert-triangle", size=14),
+										className="deh-silent-mark",
+										title="Stopped being read for a time; see Diagnostics.",
+									)
+									if row["animal_id"] in silent
+									else None,
+								],
+								className="deh-mono",
+							),
 							html.Td(row["subject_name"]),
 							html.Td(row["sex"]),
 							html.Td(row["genotype"]),

@@ -90,8 +90,8 @@ card('quality-antenna', 500)
 
 ```{code-cell} python
 :tags: [remove-cell]
-:label: fig-quality-heatmap
-card('quality-heatmap', 430)
+:label: fig-quality-timeline
+card('quality-timeline', 430)
 ```
 
 ```{code-cell} python
@@ -220,12 +220,12 @@ Options: none.
 
 ![](#fig-quality-antenna)
 :::
-:::{tab-item} quality-heatmap
-The share of each animal's passes over each antenna that went unrecorded. A faulty antenna is a column, a faulty tag a row.
+:::{tab-item} quality-timeline
+When passes went unrecorded, per 3 hours. `focus="antenna"` shows the share each antenna missed. `focus="animal"` shows what each animal missed beyond its antennas: misses expected at its cage-mates' rate on the same antennas are subtracted, so a bright row is a weak tag. Grey cells had under 20 passes, too few to judge; blank ones had none.
 
-Options: `label_by`.
+Options: `focus`, `days_range`, `granularity`, `hours_range`, `label_by`.
 
-![](#fig-quality-heatmap)
+![](#fig-quality-timeline)
 :::
 ::::
 :::::

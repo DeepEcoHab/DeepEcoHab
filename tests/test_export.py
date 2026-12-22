@@ -326,3 +326,23 @@ def test_tile_gap_scales_with_the_cells(tmp_path):
 		)
 	assert gaps[0] > 0
 	assert gaps[0] == pytest.approx(gaps[1], rel=0.05)
+
+
+@pytest.mark.parametrize(
+	"trace", [go.Heatmap(z=[[1, 2], [3, 4]]), go.Histogram2d(x=[0, 1], y=[0, 1])]
+)
+def test_tile_corners_keep_their_proportion_at_any_size(tmp_path, trace):
+	"""A fixed radius drew small tiles as dots and large ones square."""
+	if not export.ensure_chrome_available():
+		pytest.skip("kaleido has no Chrome to render through")
+	for size in (30, 120):
+		path = tmp_path / f"{size}.svg"
+		export.export_figure(
+			go.Figure(trace).update_traces(meta="tiles"), path, size, size, 8, "svg"
+		)
+		svg = ET.parse(path).getroot()
+		rects = [r for r in svg.iter("{http://www.w3.org/2000/svg}rect") if r.get("rx")]
+		assert rects
+		for rect in rects:
+			side = min(float(rect.get("width")), float(rect.get("height")))
+			assert float(rect.get("rx")) == pytest.approx(0.2 * side, rel=0.01)

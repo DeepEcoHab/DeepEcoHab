@@ -53,6 +53,16 @@ def get_hour(recording: Recording, datetime_column: str = "datetime") -> pl.Expr
 	return (_elapsed_hours(recording, datetime_column) % 24).cast(pl.UInt8).alias("hour")
 
 
+def cell_label(recording: Recording) -> pl.Expr:
+	"""Expression giving the instant that decides which cell of the time grid a row belongs to.
+
+	The analysed window is half-open, so a row on its very end belongs to the last hour
+	rather than opening one the grid does not have.
+	"""
+	last = recording.timeline.local_span[1] - dt.timedelta(microseconds=1)
+	return pl.min_horizontal("datetime", pl.lit(last)).alias("__label")
+
+
 def assign_phase_count(frame: pl.LazyFrame, recording: Recording) -> pl.LazyFrame:
 	"""Frame with ``phase_count`` attached, looked up from the time grid.
 

@@ -19,6 +19,7 @@ from deepecohab.app.builder.catalog import (
 	metric_names,
 )
 from deepecohab.plotting import theme
+from deepecohab.plotting.plot_factory import TILES
 
 #: Builder figures render with this template initially; the app callback overrides it
 #: to match the viewer's theme before the figure reaches the browser.
@@ -852,6 +853,11 @@ def build_figure(
 		figure = plot.builder(data, **kwargs, **plot.extra, labels=labels, template=TEMPLATE)
 	except Exception as error:  # plotly rejects plenty of otherwise sensible combinations
 		return placeholder(f"{type(error).__name__}: {error}"), [note.text for note in notes]
+
+	if plot.name == "heatmap":
+		for drawn in (figure, *figure.frames):
+			for trace in drawn.data:
+				trace.meta = TILES
 
 	# The declared colorway is what tells Format this figure has categories to recolour.
 	figure.update_layout(

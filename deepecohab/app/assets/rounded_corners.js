@@ -12,7 +12,7 @@
 	 * every box path ("M x,y H|V .. H|V .. H|V .. Z", orientation-agnostic) with rounded
 	 * corners to match barcornerradius. Median and whiskers are separate open subpaths and
 	 * stay square; notched boxes don't match and are left alone. */
-	/* Same radius as plotting.theme.CORNER_RADIUS, which bars use, so every shape rounds alike. */
+	/* Same radius as plotting.theme.CORNER_RADIUS, which bars use, so bars and boxes round alike. */
 	const RADIUS = 6;
 	const NUM = "(-?[\\d.]+(?:e[-+]?\\d+)?)";
 	const RECT = new RegExp(`M${NUM},${NUM}([HV])${NUM}([HV])${NUM}([HV])${NUM}Z`);
@@ -50,15 +50,20 @@
 	 * Plotly paints every cell into one raster image, so each redraw clips that image to a
 	 * rounded rect per cell, placed where plotly paints it: the cell's edges, inset by half
 	 * the gap. A trace with meta "tiles" has no plotly gap; its gap is TILE_GAP of the
-	 * shorter cell side, so the spacing keeps its proportion at any plot size. Event outlines drawn on the cells (the recording pulse's) are rounded one
-	 * pixel wider, to stay concentric with the tile inside. */
+	 * shorter cell side. The corner radius is TILE_RADIUS of the tile's shorter side: in
+	 * pixels, the same radius turned small cells into dots and left large ones square. Event
+	 * outlines drawn on the cells (the recording pulse's) are rounded half a gap wider, to
+	 * stay concentric with the tile inside. */
 	const TILE_GAP = 0.1;
+	const TILE_RADIUS = 0.2;
+	/* The plot builder's heatmaps are histogram2d traces, which plotly draws the same way. */
+	const TILED = new Set(["heatmap", "histogram2d"]);
 
 	function roundTiles(gd) {
 		const layout = gd._fullLayout;
 		(gd.calcdata || []).forEach((cd) => {
 			const {trace, node3, x, y} = cd[0];
-			if (trace.type !== "heatmap" || !(trace.meta === "tiles" || trace.xgap || trace.ygap) || !node3) return;
+			if (!TILED.has(trace.type) || !(trace.meta === "tiles" || trace.xgap || trace.ygap) || !node3) return;
 			const group = node3.node();
 			const image = group.querySelector("image");
 			if (!image) return;
@@ -77,6 +82,7 @@
 				xgap = ygap = side * TILE_GAP;
 			}
 			const tiles = [];
+			let radius = 0;
 			for (let i = 1; i < xs.length; i++) {
 				for (let j = 1; j < ys.length; j++) {
 					const width = Math.abs(xs[i] - xs[i - 1]) - xgap;
@@ -84,7 +90,8 @@
 					if (width <= 0 || height <= 0) continue;
 					const left = Math.min(xs[i], xs[i - 1]) + xgap / 2;
 					const top = Math.min(ys[j], ys[j - 1]) + ygap / 2;
-					const r = Math.min(RADIUS, width / 2, height / 2);
+					const r = Math.min(width, height) * TILE_RADIUS;
+					radius = Math.max(radius, r);
 					tiles.push(`<rect x="${left}" y="${top}" width="${width}" height="${height}" rx="${r}"/>`);
 				}
 			}
@@ -97,7 +104,7 @@
 			layout.shapes.forEach((shape, index) => {
 				if (shape.name !== "event-span" || shape.xref !== trace.xaxis || shape.yref !== trace.yaxis) return;
 				gd.querySelectorAll(`.shapelayer path[data-index="${index}"]`)
-					.forEach((path) => roundPath(path, RADIUS + 1));
+					.forEach((path) => roundPath(path, radius + Math.min(xgap, ygap) / 2));
 			});
 		});
 	}

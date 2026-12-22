@@ -118,7 +118,8 @@ def test_step_produced_a_nonempty_table(project, step):
 	"""Every registered step ran for every recording and wrote a non-empty parquet."""
 	for recording in project.recordings:
 		assert deh.recording_status(recording.root)[step], f"{recording.name}: {step} not built"
-		assert recording.load_results(step).select(pl.len()).collect().item() > 0
+		rows = recording.load_results(step).select(pl.len()).collect().item()
+		assert rows > 0
 
 
 def test_rerunning_the_analysis_skips_finished_steps(project):

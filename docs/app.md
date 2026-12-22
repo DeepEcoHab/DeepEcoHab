@@ -118,6 +118,9 @@ The **tabs**:
 
 The quality badge bands the mean share of time an animal's position is unknown: under 1% is
 good, 1–2.5% needs checking, and 2.5% or more is poor. These bands are provisional.
+Under it, a strip across the recording shows any recording gaps, and a lane for each animal that
+stopped being read for 12 h or more. A warning then says how that affects rates per partner; if you
+know why the animal went silent, record it in its notes.
 
 Each plot card has **About** (ⓘ), which explains what the plot shows and how it is
 calculated, plus **Format**, **Export** and **Full screen**, which fills the window with the

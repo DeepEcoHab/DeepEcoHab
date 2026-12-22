@@ -25,7 +25,7 @@ from deepecohab.plotting.context import (
 )
 from deepecohab.plotting.durations import Unit
 from deepecohab.plotting.registry import Figure, PlotRegistry, plotted
-from deepecohab.plotting.theme import sample_palette
+from deepecohab.plotting.theme import neutral, sample_palette
 
 PHASES = ("light_phase", "dark_phase")
 BY_COHORT = frozendict({"color_by": available_attributes})
@@ -709,23 +709,41 @@ def social_stability(
 
 
 @PlotRegistry.register(
-	"quality-heatmap",
-	title="Missed passes by animal and antenna",
+	"quality-timeline",
+	title="Missed passes over time",
 	info=(
-		"A missed pass is one the antenna did not read: interpolated by preprocessing, or "
-		"still unresolved (bad). Cells show the share of each animal's passes per antenna "
-		"that were missed, a lower bound, inside the analysed window. Bright columns flag weak "
-		"antennas; bright rows, weak tags."
+		"Share of passes interpolated or never resolved, per 3 hours. Animal subtracts the "
+		"misses its cage-mates' rate on the same antennas explains, so a bright row is a weak "
+		"tag. Beside names: rate over the window. Grey: under 20 passes, too few to judge; "
+		"blank: none; hatched: animal silent."
 	),
-	requires=("recording_quality", "animals"),
+	requires=("antenna_passes", "animals"),
 )
-def quality_heatmap(context: PlotContext, *, label_by: LabelBy = "animal_id") -> Figure:
-	"""Share of each animal's passes over each antenna that went unrecorded."""
-	matrix, antennas = prepare.prep_quality_heatmap(context, context.animal_ids)
+def quality_timeline(
+	context: PlotContext,
+	*,
+	focus: prepare.QualityFocus = "antenna",
+	days_range: tuple[int, int] | None = None,
+	granularity: Granularity = "day",
+	hours_range: tuple[int, int] | None = None,
+	label_by: LabelBy = "animal_id",
+) -> Figure:
+	"""When each antenna missed passes, or each tag missed more than its antennas explain."""
+	window = _window(context, days_range, granularity)
+	cells, overall = prepare.prep_quality_timeline(context, window, granularity, hours_range, focus)
+	labels = dict(zip(context.animal_ids, animal_labels(context, label_by), strict=True))
+	if focus == "antenna":
+		# From the whole table, not the cells: it has rows for an antenna that saw nothing at all.
+		antennas = context.table("antenna_passes")["antenna"].cast(pl.String)
+		rows = {antenna: antenna for antenna in sorted(antennas.unique())}
+		cells = cells.with_columns(pl.col("top_animal").replace(labels))
+	else:
+		rows = labels
 
-	labels = animal_labels(context, label_by)
-	figure = plot_factory.plot_quality_heatmap(matrix, labels, antennas)
-	return plotted(figure, data=_cells(matrix, ("animal", "antenna", "missed_%"), labels, antennas))
+	figure = plot_factory.plot_quality_timeline(cells, overall, rows, focus)
+	if focus == "animal":
+		plot_factory.mark_silences(figure, prepare.prep_silences(context), rows)
+	return plotted(figure, data=cells)
 
 
 @PlotRegistry.register(
@@ -737,7 +755,7 @@ def quality_heatmap(context: PlotContext, *, label_by: LabelBy = "animal_id") ->
 		"nothing filled it in. Steps across a recording stop don't count. Bars pool the "
 		"cohort; a thick top flags a marginal antenna."
 	),
-	requires=("recording_quality",),
+	requires=("antenna_passes",),
 )
 def quality_by_antenna(context: PlotContext) -> Figure:
 	"""Pooled over the cohort, so a marginal antenna stands out first."""
@@ -895,7 +913,7 @@ def habitat_occupancy(
 	# keeps one colour across the dashboard. Tunnels and undefined are not cages and stay
 	# out of the hue budget: one neutral band for transit, a hatched one for no place.
 	colors = dict(zip(context.cages, sample_palette(len(context.cages)), strict=True))
-	colors |= {"tunnels": "rgba(123, 137, 136, 0.5)", Layout.UNDEFINED: "rgba(123, 137, 136, 0.22)"}
+	colors |= {"tunnels": neutral(0.5), Layout.UNDEFINED: neutral(0.22)}
 	order = [*context.cages, "tunnels", Layout.UNDEFINED]
 
 	figure = plot_factory.plot_occupancy_ribbon(frame, order, colors, granularity, spans)

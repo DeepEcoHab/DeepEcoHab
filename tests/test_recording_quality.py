@@ -1,4 +1,4 @@
-"""Tests for build_recording_quality (correct, interpolated and bad passes per animal and antenna).
+"""Tests for build_antenna_passes (correct, interpolated and bad passes per animal and antenna).
 
 The step reads ``recording.data`` rather than a produced table, so each case states a
 raw antenna sequence and attaches it to the recording. Geometry comes from the linear
@@ -12,10 +12,11 @@ import datetime as dt
 import polars as pl
 import strategies
 
-from deepecohab.core import topology
+from deepecohab.core import grids, topology
 from deepecohab.core.data_model import AnalysisParams, Boundary, Recording
-from deepecohab.core.recording_pipeline import build_recording_quality
+from deepecohab.core.recording_pipeline import build_antenna_passes
 
+KINDS = ["correct", "interpolated", "bad"]
 CHAIN = strategies.ANALYSIS_ANTENNA_COMBINATIONS
 RING = strategies.ring_layout(*strategies.RING_LAYOUTS["default"])[0]
 
@@ -23,7 +24,7 @@ RING = strategies.ring_layout(*strategies.RING_LAYOUTS["default"])[0]
 def quality(
 	recording: Recording, reads: list[tuple[str, int]], inserted: set[int] = frozenset()
 ) -> pl.DataFrame:
-	"""Run the step over ``(animal, antenna)`` reads, spaced ten seconds apart.
+	"""The step's counts per animal and antenna over ``(animal, antenna)`` reads, 10 s apart.
 
 	``inserted`` names, by index, the reads preprocessing interpolated.
 	"""
@@ -38,7 +39,13 @@ def quality(
 		},
 		schema=recording.data_schema,
 	)
-	return build_recording_quality(recording, AnalysisParams()).collect()
+	return per_cell(build_antenna_passes(recording, AnalysisParams()).collect())
+
+
+def per_cell(passes: pl.DataFrame) -> pl.DataFrame:
+	"""The hourly counts summed over the recording."""
+	summed = passes.group_by("animal_id", "antenna").agg(pl.col(KINDS).sum())
+	return summed.sort("animal_id", "antenna")
 
 
 def cell(result: pl.DataFrame, animal: str, antenna: int) -> dict:
@@ -91,20 +98,18 @@ def test_missed_read_is_charged_to_the_skipped_antenna():
 		"correct": 0,
 		"interpolated": 0,
 		"bad": 1,
-		"miss_rate": 100.0,
 	}
 	assert [cell(result, "A", antenna)["bad"] for antenna in (1, 2, 4)] == [0, 0, 0]
 	assert [cell(result, "A", antenna)["correct"] for antenna in (1, 2, 4)] == [1, 1, 1]
 
 
-def test_miss_rate_is_the_share_of_passes_that_went_unrecorded():
+def test_reads_and_skips_of_one_antenna_are_both_counted():
 	"""Antenna 3 reads twice and is skipped once, so one pass in three was missed."""
 	recording = strategies.analysis_recording(animal_ids=["A"])
 	result = quality(recording, [("A", a) for a in (1, 2, 3, 4, 3, 2, 4)])
 
 	assert cell(result, "A", 3)["correct"] == 2
 	assert cell(result, "A", 3)["bad"] == 1
-	assert cell(result, "A", 3)["miss_rate"] == 100 / 3
 
 
 def test_an_interpolated_pass_counts_as_missed_but_not_as_bad():
@@ -118,7 +123,6 @@ def test_an_interpolated_pass_counts_as_missed_but_not_as_bad():
 		"correct": 0,
 		"interpolated": 1,
 		"bad": 0,
-		"miss_rate": 100.0,
 	}
 	assert result["correct"].sum() == 3
 
@@ -160,4 +164,45 @@ def test_grid_covers_every_animal_and_antenna():
 	assert set(result["animal_id"].cast(pl.String)) == set(recording.cohort.animal_tags)
 	assert set(result["antenna"].cast(pl.String)) == {"1", "2", "3", "4"}
 	assert result.null_count().sum_horizontal().item() == 0
-	assert result.filter(pl.col("animal_id") == "C")["miss_rate"].sum() == 0
+	assert (
+		result.filter(pl.col("animal_id") == "C").select(pl.sum_horizontal(KINDS)).sum().item() == 0
+	)
+
+
+# --- by hour -----------------------------------------------------------------
+
+
+def test_hourly_counts_land_in_the_hour_of_the_read_and_sum_to_the_whole():
+	"""A miss is charged to the hour of the read that revealed it, and none are lost."""
+	recording = strategies.analysis_recording(animal_ids=["A", "B"])
+	reads = [("A", a) for a in (1, 2, 4, 3, 1)] + [("B", a) for a in (1, 3, 4)]
+	whole = quality(recording, reads, inserted={3})
+	# The same reads, the last four an hour later.
+	recording.data = recording.data.with_columns(
+		pl.col("datetime") + pl.duration(hours=pl.int_range(pl.len()) // 4)
+	)
+
+	hourly = build_antenna_passes(recording, AnalysisParams()).collect()
+
+	assert hourly.null_count().sum_horizontal().item() == 0
+	assert hourly.height == grids.build_time_grid(recording).collect().height * 2 * 4
+	assert per_cell(hourly).equals(whole)
+	bad = hourly.filter(pl.col("bad") > 0).sort("hour", "animal_id")
+	assert bad.select(pl.col("animal_id", "antenna").cast(pl.String), "hour").rows() == [
+		("A", "3", 1),
+		("A", "2", 2),
+		("B", "2", 2),
+	]
+
+
+def test_a_read_on_the_windows_very_end_belongs_to_the_last_hour():
+	"""The window is half-open, so the grid has no hour that opens where it closes."""
+	recording = strategies.analysis_recording(animal_ids=["A"])
+	quality(recording, [("A", 1)])
+	end = recording.timeline.local_span[1]
+	recording.data = recording.data.with_columns(pl.lit(end).alias("datetime"))
+
+	passes = build_antenna_passes(recording, AnalysisParams()).collect()
+
+	last = grids.build_time_grid(recording).collect().row(-1, named=True)
+	assert passes.filter(pl.col("correct") > 0).select(list(last)).rows() == [tuple(last.values())]

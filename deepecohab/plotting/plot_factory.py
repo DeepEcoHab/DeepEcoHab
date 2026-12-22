@@ -10,7 +10,7 @@ from plotly.colors import sample_colorscale
 from deepecohab.core.data_model import Layout
 from deepecohab.plotting.animals import ColorMapping, collapse_legend
 from deepecohab.plotting.export import LEGEND_ITEM_PX, text_px
-from deepecohab.plotting.prepare import READ_KINDS, Heatmap
+from deepecohab.plotting.prepare import QUALITY_BIN_HOURS, READ_KINDS, Heatmap
 from deepecohab.plotting.registry import Figure
 from deepecohab.plotting.theme import (
 	COLORBAR,
@@ -21,6 +21,7 @@ from deepecohab.plotting.theme import (
 	LAGOON,
 	PHASE_BAND,
 	READ_LOOKS,
+	neutral,
 	sample_palette,
 )
 
@@ -1254,22 +1255,168 @@ def plot_social_stability(frame: pl.DataFrame, mapping: ColorMapping) -> Figure:
 	return figure
 
 
-def plot_quality_heatmap(matrix: np.ndarray, animals: list[str], antennas: list[str]) -> Figure:
-	"""Plots the share of each animal's passes over each antenna that went unrecorded."""
-	figure = _matrix(
-		matrix,
-		antennas,
-		animals,
-		"<b>Missed passes by animal and antenna</b>",
-		"Antenna: %{x}<br>Animal: %{y}<br>Missed: %{z:.2f}%<extra></extra>",
-	)
-	_axis(figure, "xaxis").update(
-		title={"text": "<b>Antenna</b>"}, type="category", constraintoward="right"
-	)
-	_axis(figure, "yaxis").update(automargin=True, title={"text": "<b>Animal ID</b>"})
-	figure["layout"]["coloraxis"]["colorbar"] = {"title": {"text": "<b>Missed [%]</b>"}}
+#: Where the quality timeline's colours top out, in percent. Fixed, so a colour means the same
+#: in every recording and a dead antenna cannot wash out a weak one.
+QUALITY_CAP = 20
 
-	return _crosshair(figure)
+#: Cells with too few passes to judge.
+_UNJUDGED = neutral(0.22)
+
+#: The hatch over an animal's silence, the same neutral at full strength.
+_SILENT = neutral()
+
+
+def plot_quality_timeline(
+	cells: pl.DataFrame,
+	overall: pl.DataFrame,
+	rows: dict[str, str],
+	focus: Literal["antenna", "animal"],
+) -> Figure:
+	"""Plots missed passes over time, one row per antenna or animal.
+
+	Args:
+		cells: every bin with a pass, from
+			:func:`~deepecohab.plotting.prepare.prep_quality_timeline`; those not judged
+			are drawn grey.
+		overall: the same rates pooled over the window, written beside each row's name.
+		rows: every antenna or animal to give a row, top to bottom, and its label.
+		focus: what the rows are.
+	"""
+	key, value = ("antenna", "miss_rate") if focus == "antenna" else ("animal_id", "excess_rate")
+	starts = cells["start"].to_list()
+	first, last = min(starts, default=0), max(starts, default=0)
+	columns = list(range(first, last + QUALITY_BIN_HOURS, QUALITY_BIN_HOURS))
+	order = {name: index for index, name in enumerate(rows)}
+
+	values = np.full((len(rows), len(columns)), np.nan)
+	unjudged = values.copy()
+	hover = np.full(values.shape, "", dtype=object)
+	for cell in cells.iter_rows(named=True):
+		at = order[cell[key]], (cell["start"] - first) // QUALITY_BIN_HOURS
+		day, hour = divmod(cell["start"], 24)
+		where = (
+			f"<b>{rows[cell[key]]}</b>, day {day + 1}, hours {hour}-{hour + QUALITY_BIN_HOURS - 1}"
+		)
+		if not cell["judged"]:
+			alone = cell["passes"] < cell["total"]
+			among = " have a cage-mate's to compare with" if alone else ""
+			counted = f"{cell['passes']:,} of {cell['total']:,}" if alone else f"{cell['total']:,}"
+			unjudged[at] = 0
+			hover[at] = f"{where}<br>Only {counted} passes{among}, too few to judge"
+			continue
+		lines = [
+			where,
+			f"Missed: {cell['missed']:,} of {cell['passes']:,} passes ({cell['miss_rate']:.1f}%)",
+		]
+		if focus == "animal":
+			lines.append(f"Expected from its antennas: {cell['expected_rate']:.1f}%")
+			lines.append(f"Beyond its antennas: {cell['excess_rate']:.1f}%")
+		elif cell["missed"]:
+			lines.append(f"Most missed: {cell['top_animal']} ({cell['top_missed']:,})")
+		values[at] = cell[value]
+		hover[at] = "<br>".join(lines)
+
+	pooled = dict(overall.select(key, value).iter_rows())
+	names = [
+		f"{label}  <b>{pooled[name]:.1f}%</b>" if name in pooled else label
+		for name, label in rows.items()
+	]
+	days = range(first // 24, last // 24 + 1)
+	measure = "Missed" if focus == "antenna" else "Missed beyond antennas"
+	grid = {
+		"type": "heatmap",
+		"x": [start + QUALITY_BIN_HOURS / 2 for start in columns],
+		"y": list(range(len(rows))),
+		"text": hover.tolist(),
+		"hovertemplate": "%{text}<extra></extra>",
+		"hoverongaps": False,
+		"meta": TILES,
+	}
+
+	return Figure(
+		data=[
+			{
+				**grid,
+				"z": _array(values),
+				"coloraxis": "coloraxis",
+			},
+			{
+				**grid,
+				"z": _array(unjudged),
+				"colorscale": [[0, _UNJUDGED], [1, _UNJUDGED]],
+				"zmin": 0,
+				"zmax": 1,
+				"showscale": False,
+			},
+		],
+		layout={
+			"title": {"text": "<b>Missed passes over time</b>"},
+			"coloraxis": {
+				"colorscale": LAGOON,
+				"cmin": 0,
+				"cmax": QUALITY_CAP,
+				"colorbar": {
+					"title": {"text": f"<b>{measure} [%]</b>"},
+					"tickvals": [0, 5, 10, 15, QUALITY_CAP],
+					"ticktext": ["0", "5", "10", "15", f"{QUALITY_CAP}+"],
+				},
+			},
+			"xaxis": {
+				"title": {"text": "<b>Experiment day</b>"},
+				"range": [first, last + QUALITY_BIN_HOURS],
+				"tickvals": [day * 24 for day in days],
+				"ticktext": [str(day + 1) for day in days],
+				"showgrid": False,
+				"zeroline": False,
+			},
+			"yaxis": {
+				"tickvals": list(range(len(rows))),
+				"ticktext": names,
+				"autorange": "reversed",
+				"automargin": True,
+				"showgrid": False,
+				"zeroline": False,
+			},
+		},
+	)
+
+
+def mark_silences(figure: Figure, silences: pl.DataFrame, rows: dict[str, str]) -> None:
+	"""Hatch the stretches an animal was not read in over its row of the quality timeline.
+
+	Args:
+		figure: the timeline, one row per animal.
+		silences: from :func:`~deepecohab.plotting.prepare.prep_silences`.
+		rows: every animal, top to bottom, and its label.
+	"""
+	if silences.is_empty():
+		return
+
+	order = {name: index for index, name in enumerate(rows)}
+	marks = [
+		(order[row["animal_id"]], row["x0"], row["x1"] - row["x0"], rows[row["animal_id"]])
+		for row in silences.iter_rows(named=True)
+	]
+	y, base, x, labels = (list(column) for column in zip(*marks, strict=True))
+	figure["data"].append(
+		{
+			"type": "bar",
+			"orientation": "h",
+			"y": y,
+			"base": base,
+			"x": x,
+			"width": 0.9,
+			"customdata": labels,
+			"hovertemplate": "<b>%{customdata}</b><br>Not read for %{x:.0f} h<extra></extra>",
+			"showlegend": False,
+			"marker": {
+				"color": "rgba(0,0,0,0)",
+				"line": {"width": 1, "color": _SILENT},
+				"pattern": {"shape": "/", "size": 7, "solidity": 0.25, "fgcolor": _SILENT},
+			},
+		}
+	)
+	figure["layout"]["barcornerradius"] = CORNER_RADIUS
 
 
 def plot_quality_by_antenna(frame: pl.DataFrame) -> Figure:

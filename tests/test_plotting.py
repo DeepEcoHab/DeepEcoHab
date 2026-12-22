@@ -26,6 +26,7 @@ from deepecohab.plotting import (
 	durations,
 	plot_factory,
 	prepare,
+	summaries,
 	theme,
 )
 from deepecohab.plotting.context import PlotContext
@@ -1339,63 +1340,141 @@ def test_timeline_ships_wall_clock_strings_and_reads_back_as_dates():
 # --- quality -------------------------------------------------------------------
 
 
-def test_quality_heatmap_pivots_miss_rate_by_animal_and_antenna(context):
-	quality = pl.DataFrame(
+def _with_hourly_quality(context, rows: list[tuple]) -> PlotContext:
+	"""``context`` with passes from ``(day, hour, animal, antenna, correct, bad)`` rows."""
+	names = ["day", "hour", "animal_id", "antenna", "correct", "bad"]
+	hourly = pl.DataFrame(rows, schema=names, orient="row").with_columns(
+		interpolated=pl.lit(0), phase=pl.lit("dark_phase"), phase_count=pl.col("day") * 2
+	)
+	return copy.replace(context, _loaded={**context._loaded, "antenna_passes": hourly})
+
+
+#: Antenna 1 misses half of everyone's passes in one bin of day 1; the first animal's tag also
+#: misses a fifth of its passes over antenna 2, where nobody else misses any.
+FAULTS = [
+	*((1, 4, animal, "1", 50, 50) for animal in ANIMALS),
+	*((1, 6, animal, "1", 100, 0) for animal in ANIMALS),
+	(2, 0, ANIMALS[0], "2", 80, 20),
+	*((2, 0, animal, "2", 100, 0) for animal in ANIMALS[1:]),
+]
+
+
+def test_antenna_focus_places_a_fault_in_its_bin(context):
+	context = _with_hourly_quality(context, FAULTS)
+
+	cells, overall = prepare.prep_quality_timeline(context, (1, 3), "day", None, "antenna")
+
+	assert cells.select("antenna", "start", "miss_rate").rows() == [
+		("1", 3, 50.0),
+		("1", 6, 0.0),
+		("2", 24, 5.0),
+	]
+	assert overall.select("antenna", "miss_rate").rows() == [("1", 25.0), ("2", 5.0)]
+	assert overall.filter(antenna="2").select("top_animal", "top_missed").row(0) == (ANIMALS[0], 20)
+
+
+def test_animal_focus_blames_the_tag_only_for_what_its_antennas_do_not_explain(context):
+	"""The antenna fault is subtracted from everyone; only the weak tag stands out."""
+	context = _with_hourly_quality(context, FAULTS)
+
+	cells, _ = prepare.prep_quality_timeline(context, (1, 3), "day", None, "animal")
+
+	assert cells.filter(start=3)["miss_rate"].to_list() == [50.0] * 4
+	assert cells.filter(start=3)["excess_rate"].to_list() == [0.0] * 4
+	assert cells.filter(start=24)["excess_rate"].to_list() == [20.0, 0.0, 0.0, 0.0]
+
+
+def test_quality_timeline_greys_thin_bins_but_pools_them(context):
+	rows = [(1, 0, ANIMALS[0], "1", 5, 5), (1, 0, ANIMALS[1], "1", 5, 0)]
+	context = _with_hourly_quality(context, rows)
+
+	cells, overall = prepare.prep_quality_timeline(context, (1, 3), "day", None, "antenna")
+
+	assert cells["judged"].to_list() == [False]
+	assert overall["passes"].to_list() == [15]
+	judged, grey = PlotRegistry.build("quality-timeline", context)["data"]
+	assert np.isnan(decoded(judged["z"])).all()
+	assert decoded(grey["z"]).tolist() == [[0.0]]
+	assert "Only 15 passes, too few to judge" in grey["text"][0][0]
+
+
+def test_an_animal_without_cage_mates_to_compare_with_is_grey_not_blank(context):
+	context = _with_hourly_quality(context, [(1, 0, ANIMALS[0], "1", 50, 50)])
+
+	_, grey = PlotRegistry.build("quality-timeline", context, focus="animal")["data"]
+
+	assert decoded(grey["z"])[0].tolist() == [0.0]
+	assert "Only 0 of 100 passes have a cage-mate's" in grey["text"][0][0]
+
+
+@pytest.mark.parametrize("focus", ["antenna", "animal"])
+@pytest.mark.parametrize("rows", [FAULTS, FAULTS[:1]], ids=["cohort", "one animal"])
+def test_quality_timeline_draws_a_row_for_every_antenna_or_animal(context, focus, rows):
+	"""Even where nothing could be judged, as for an animal with no cage-mate to compare with."""
+	context = _with_hourly_quality(context, rows)
+
+	figure = PlotRegistry.build("quality-timeline", context, focus=focus, label_by="subject_name")
+
+	names = [label.split("  ")[0] for label in figure["layout"]["yaxis"]["ticktext"]]
+	antennas = sorted({row[3] for row in rows})
+	assert names == (antennas if focus == "antenna" else ["m1", "m2", "m3", "m4"])
+	assert decoded(figure["data"][0]["z"]).shape[0] == len(names)
+
+
+def test_a_silence_is_hatched_over_its_animals_row_only(context):
+	start = dt.datetime(2024, 1, 1, 12, tzinfo=dt.UTC)
+	silence = pl.DataFrame(
 		{
-			"animal_id": [ANIMALS[0], ANIMALS[0], ANIMALS[1], ANIMALS[1]],
-			"antenna": [1, 2, 1, 2],
-			"correct": [10, 10, 10, 10],
-			"interpolated": [0, 2, 0, 0],
-			"bad": [0, 3, 2, 0],
-			"miss_rate": [0.0, 33.3, 16.7, 0.0],
+			"animal_id": [ANIMALS[2]],
+			"start": [start + dt.timedelta(hours=5)],
+			"end": [start + dt.timedelta(hours=25)],
 		}
 	)
-	with_quality = copy.replace(context, _loaded={"recording_quality": quality})
+	context = _with_hourly_quality(context, FAULTS)
+	context = copy.replace(context, experiment_start=start)
+	context.silences = silence
 
-	matrix, antennas = prepare.prep_quality_heatmap(with_quality, [ANIMALS[0], ANIMALS[1]])
+	*_, hatch = PlotRegistry.build("quality-timeline", context, focus="animal")["data"]
+	antenna = PlotRegistry.build("quality-timeline", context, focus="antenna")["data"]
 
-	assert antennas == ["1", "2"]
-	assert matrix.tolist() == [[0.0, 33.3], [16.7, 0.0]]
+	assert (hatch["type"], hatch["y"], hatch["base"], hatch["x"]) == ("bar", [2], [5.0], [20.0])
+	assert [trace["type"] for trace in antenna] == ["heatmap", "heatmap"]
 
 
-def test_heatmap_rows_follow_the_label(context):
-	"""Labelling by subject renames the rows, which stay in cohort order."""
-	quality = pl.DataFrame(
-		{
-			"animal_id": ANIMALS,
-			"antenna": [1] * 4,
-			"correct": [10] * 4,
-			"interpolated": [0] * 4,
-			"bad": [0, 1, 2, 3],
-			"miss_rate": [0.0, 9.1, 16.7, 23.1],
-		}
+def test_weakest_links_name_the_worst_antenna_and_tag(context):
+	weakest = summaries.weakest_links(_with_hourly_quality(context, FAULTS))
+
+	assert weakest["antenna"]["antenna"] == "1"
+	assert (weakest["antenna"]["peak_rate"], weakest["antenna"]["peak_day"]) == (50.0, 1)
+	assert weakest["animal"]["animal_id"] == ANIMALS[0]
+
+
+def test_weakest_links_skip_what_had_too_few_passes_to_judge(context):
+	"""One missed pass of one is no worst antenna, nor is a tag judged on a handful."""
+	thin = [(1, 0, ANIMALS[0], "3", 0, 1), (1, 0, ANIMALS[1], "3", 1, 0)]
+
+	assert (
+		summaries.weakest_links(_with_hourly_quality(context, [*FAULTS, *thin]))["antenna"][
+			"antenna"
+		]
+		== "1"
 	)
-	with_quality = copy.replace(context, _loaded={**context._loaded, "recording_quality": quality})
+	assert summaries.weakest_links(_with_hourly_quality(context, thin)) == {
+		"antenna": None,
+		"animal": None,
+	}
 
-	figure = PlotRegistry.build("quality-heatmap", with_quality, label_by="subject_name")
 
-	assert figure["data"][0]["y"] == ["m1", "m2", "m3", "m4"]
+def test_an_antenna_that_saw_nothing_keeps_an_empty_row(context):
+	"""The table holds its zeros, which are no passes to judge or grey."""
+	dead = [(1, 4, animal, "9", 0, 0) for animal in ANIMALS]
+	context = _with_hourly_quality(context, [*FAULTS, *dead])
 
+	judged, grey = PlotRegistry.build("quality-timeline", context)["data"]
 
-def test_a_heatmaps_data_is_one_row_per_cell_under_its_labels(context):
-	quality = pl.DataFrame(
-		{
-			"animal_id": [*ANIMALS, ANIMALS[0]],
-			"antenna": [1, 1, 1, 1, 2],
-			"correct": [10] * 5,
-			"interpolated": [0] * 5,
-			"bad": [1, 0, 0, 0, 0],
-			"miss_rate": [9.1, 0.0, 0.0, 0.0, 0.0],
-		}
-	)
-	with_quality = copy.replace(context, _loaded={**context._loaded, "recording_quality": quality})
-
-	(data,) = PlotRegistry.data("quality-heatmap", with_quality, label_by="subject_name").values()
-
-	assert data.columns == ["animal", "antenna", "missed_%"]
-	assert data.height == 4 * 2
-	assert data.filter(antenna="1")["animal"].to_list() == ["m1", "m2", "m3", "m4"]
-	assert data.filter(animal="m1", antenna="1")["missed_%"].item() == 9.1
+	assert decoded(judged["z"]).shape[0] == 3
+	assert np.isnan(decoded(judged["z"])[2]).all()
+	assert np.isnan(decoded(grey["z"])[2]).all()
 
 
 def test_quality_by_antenna_pools_counts_rather_than_averaging_rates():
@@ -1409,11 +1488,10 @@ def test_quality_by_antenna_pools_counts_rather_than_averaging_rates():
 			"correct": [1000, 1, 0, 1],
 			"interpolated": [0, 1, 0, 0],
 			"bad": [1, 0, 0, 1],
-			"miss_rate": [0.1, 50.0, 0.0, 50.0],
 		}
 	)
 	context = PlotContext(
-		_loaded={"recording_quality": quality},
+		_loaded={"antenna_passes": quality},
 		animal_ids=["a", "b"],
 		cages=[],
 		positions=[],
@@ -1441,10 +1519,9 @@ def test_reads_per_antenna_stacks_every_kind_to_100_percent(context):
 			"correct": [8, 9],
 			"interpolated": [1, 0],
 			"bad": [1, 1],
-			"miss_rate": [20.0, 10.0],
 		}
 	)
-	with_quality = copy.replace(context, _loaded={**context._loaded, "recording_quality": quality})
+	with_quality = copy.replace(context, _loaded={**context._loaded, "antenna_passes": quality})
 
 	figure = theme.apply(PlotRegistry.build("quality-antenna", with_quality), "dark")
 

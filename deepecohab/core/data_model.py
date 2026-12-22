@@ -35,7 +35,7 @@ lazy from tqdm.auto import tqdm
 
 from deepecohab.core import topology
 lazy from deepecohab.core.antenna_analysis import get_prev_ranking
-lazy from deepecohab.core.recording_pipeline import event_status
+lazy from deepecohab.core.recording_pipeline import event_status, find_silences
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -811,6 +811,13 @@ class Recording(BaseModel):
 			if gap.end > begin and gap.start < stop
 		]
 
+	def silences(self) -> pl.DataFrame:
+		"""The stretches in which an animal stopped being read, worked out from the raw reads.
+
+		See :func:`~deepecohab.core.recording_pipeline.find_silences` for the rule and columns.
+		"""
+		return find_silences(self)
+
 	def computed_tables(self) -> list[str]:
 		"""The registered tables this recording has already computed."""
 		done = recording_status(self.root)
@@ -922,7 +929,7 @@ class Recording(BaseModel):
 		:attr:`Layout.UNDEFINED`, so data and layout disagreeing about how antennas are
 		named fails nothing - it quietly yields a recording whose every position is
 		undefined. The other direction is left alone: an antenna the layout names but
-		that never read is a dead antenna, which ``recording_quality`` reports.
+		that never read is a dead antenna, which ``antenna_passes`` reports.
 		"""
 		path = Path((info.context or {}).get("data_path", "<data>")).name
 		named = topology.antennas(self.layout.antenna_combinations)
