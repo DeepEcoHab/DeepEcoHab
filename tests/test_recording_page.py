@@ -1,6 +1,7 @@
 """Tests for the recording dashboard's navigation callbacks."""
 
 import contextlib
+import datetime as dt
 import math
 
 import pytest
@@ -358,3 +359,28 @@ def _tunnel(number: int, start: str, end: str) -> dict:
 
 def _habitat(cages: list[dict], tunnels: list[dict]) -> Layout:
 	return Layout(cages=cages, tunnels=tunnels, antenna_combinations={}, tunnels_map={})
+
+
+def test_silences_get_a_lane_per_animal_under_the_gaps():
+	line = strategies.analysis_recording().timeline
+	start = line.local_span[0]
+
+	def silence(animal, first, last):
+		onset, offset = start + dt.timedelta(hours=first), start + dt.timedelta(hours=last)
+		return {
+			"animal_id": animal,
+			"start": onset,
+			"end": offset,
+			"duration": offset - onset,
+			"reads": 0,
+			"to_end": False,
+		}
+
+	silences = [silence("A", 0, 14), silence("A", 30, 45), silence("B", 20, 60)]
+	strip = recording._interruption_strip(line, [], silences)
+
+	# A label and a track per lane, the day axis last.
+	assert len(strip.children) == 2 * (2 + 1)
+	assert [bar.children for bar in strip.children[1].children] == ["14 h", "15 h"]
+	assert [bar.children for bar in strip.children[3].children] == ["40 h"]
+	assert recording._interruption_strip(line, [], []) is None

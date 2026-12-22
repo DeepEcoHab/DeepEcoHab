@@ -26,7 +26,7 @@ DEFAULT_COLORWAY: list[str] = sample_palette(12)
 FONT = "Geist, Segoe UI, system-ui, sans-serif"
 FONT_SIZE = 13
 
-#: Corner radius in px of bars, boxes and heatmap tiles alike; rounded_corners.js repeats it.
+#: Corner radius in px of bars and boxes alike; rounded_corners.js repeats it.
 CORNER_RADIUS = 6
 
 #: Teal through gold; an alternative to LAGOON in the Format dialog's colour scales.

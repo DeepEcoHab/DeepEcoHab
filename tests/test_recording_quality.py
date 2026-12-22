@@ -14,7 +14,10 @@ import strategies
 
 from deepecohab.core import topology
 from deepecohab.core.data_model import AnalysisParams, Boundary, Recording
-from deepecohab.core.recording_pipeline import build_recording_quality
+from deepecohab.core.recording_pipeline import (
+	build_recording_quality,
+	build_recording_quality_hourly,
+)
 
 CHAIN = strategies.ANALYSIS_ANTENNA_COMBINATIONS
 RING = strategies.ring_layout(*strategies.RING_LAYOUTS["default"])[0]
@@ -161,3 +164,33 @@ def test_grid_covers_every_animal_and_antenna():
 	assert set(result["antenna"].cast(pl.String)) == {"1", "2", "3", "4"}
 	assert result.null_count().sum_horizontal().item() == 0
 	assert result.filter(pl.col("animal_id") == "C")["miss_rate"].sum() == 0
+
+
+# --- by hour -----------------------------------------------------------------
+
+
+def test_hourly_counts_land_in_the_hour_of_the_read_and_sum_to_the_whole():
+	"""A miss is charged to the hour of the read that revealed it, and none are lost."""
+	recording = strategies.analysis_recording(animal_ids=["A", "B"])
+	reads = [("A", a) for a in (1, 2, 4, 3, 1)] + [("B", a) for a in (1, 3, 4)]
+	whole = quality(recording, reads, inserted={3})
+	# The same reads, the last four an hour later.
+	recording.data = recording.data.with_columns(
+		pl.col("datetime") + pl.duration(hours=pl.int_range(pl.len()) // 4)
+	)
+
+	hourly = build_recording_quality_hourly(recording, AnalysisParams()).collect()
+
+	kinds = ["correct", "interpolated", "bad"]
+	summed = hourly.group_by("animal_id", "antenna").agg(pl.col(kinds).sum())
+	assert hourly.null_count().sum_horizontal().item() == 0
+	assert hourly.filter(pl.sum_horizontal(kinds) == 0).is_empty()
+	assert summed.sort("animal_id", "antenna").equals(
+		whole.filter(pl.sum_horizontal(kinds) > 0).select("animal_id", "antenna", *kinds)
+	)
+	bad = hourly.filter(pl.col("bad") > 0).sort("hour", "animal_id")
+	assert bad.select(pl.col("animal_id", "antenna").cast(pl.String), "hour").rows() == [
+		("A", "3", 1),
+		("A", "2", 2),
+		("B", "2", 2),
+	]

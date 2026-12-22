@@ -336,17 +336,64 @@ def _routes_frame(routes: dict[tuple[str, str], list[str]]) -> pl.LazyFrame:
 	)
 
 
-@DataFrameRegistry.register("recording_quality")
-def build_recording_quality(recording: Recording, params: AnalysisParams) -> pl.LazyFrame:
-	"""Frame of how much of each animal's movement the antennas actually caught.
+def _count_passes(recording: Recording, *by: str) -> pl.LazyFrame:
+	"""Every pass in the analysed window, counted by kind per animal, antenna and ``by``.
 
 	Every pass is ``correct`` (read), ``interpolated`` (inserted by acquisition
 	preprocessing) or ``bad``. An animal that turns up at an antenna the layout does
 	not join to the one before it passed antennas that never fired and preprocessing
 	did not fill in; every such step is charged as bad to the antennas the animal must
-	have crossed, which is what makes the rate one per antenna rather than one per
+	have crossed, at the time of the read that revealed it. A step across a recording
+	boundary is not a pass - nothing was recording.
+
+	Args:
+		recording: the recording whose raw reads are counted.
+		by: time-cell columns (``day``, ``phase``, ``hour``) to split the counts by.
+
+	Returns:
+		One row per combination that saw a pass.
+	"""
+	start, end = recording.timeline.local_span
+	routes = topology.unique_routes(recording.layout.antenna_combinations)
+	keys = ["animal_id", "antenna", *by]
+
+	steps = (
+		recording.data.filter(pl.col("datetime").is_between(start, end))
+		.sort("datetime")
+		.pipe(transforms.with_segments, recording.boundaries)
+		.with_columns(
+			pl.col("antenna").shift(1).over("animal_id", "__segment").alias("previous_antenna"),
+			grids.get_day(recording),
+			grids.get_phase(recording),
+			grids.get_hour(recording),
+		)
+		.join(_routes_frame(routes), on=["previous_antenna", "antenna"], how="left")
+	)
+
+	read = steps.group_by(keys).agg(
+		(~pl.col("inserted")).sum().alias("correct"), pl.col("inserted").sum().alias("interpolated")
+	)
+	bad = (
+		steps.filter(pl.col("crossed").is_not_null())
+		.drop("antenna")
+		.explode("crossed")
+		.rename({"crossed": "antenna"})
+		.group_by(keys)
+		.len("bad")
+	)
+
+	return read.join(bad, on=keys, how="full", coalesce=True).with_columns(
+		pl.col("correct", "interpolated", "bad").fill_null(0).cast(pl.UInt32)
+	)
+
+
+@DataFrameRegistry.register("recording_quality")
+def build_recording_quality(recording: Recording, params: AnalysisParams) -> pl.LazyFrame:
+	"""Frame of how much of each animal's movement the antennas actually caught.
+
+	Passes are counted as :func:`_count_passes` defines them. Charging a missed pass to
+	the antenna crossed is what makes the rate one per antenna rather than one per
 	recording: a column that stands out is a weak antenna, a row a weak transponder.
-	A step across a recording boundary is not a pass - nothing was recording.
 
 	Returns:
 		One row per animal and antenna, with the ``correct``, ``interpolated`` and
@@ -354,43 +401,16 @@ def build_recording_quality(recording: Recording, params: AnalysisParams) -> pl.
 		percentage of that animal's passes over that antenna the antenna did not read.
 		The rate is a lower bound.
 	"""
-	start, end = recording.timeline.local_span
-	antenna_combinations = recording.layout.antenna_combinations
-
-	steps = (
-		recording.data.filter(pl.col("datetime").is_between(start, end))
-		.sort("datetime")
-		.pipe(transforms.with_segments, recording.boundaries)
-		.with_columns(
-			pl.col("antenna").shift(1).over("animal_id", "__segment").alias("previous_antenna")
-		)
-		.join(
-			_routes_frame(topology.unique_routes(antenna_combinations)),
-			on=["previous_antenna", "antenna"],
-			how="left",
-		)
-	)
-
-	read = steps.group_by("animal_id", "antenna").agg(
-		(~pl.col("inserted")).sum().alias("correct"), pl.col("inserted").sum().alias("interpolated")
-	)
-	bad = (
-		steps.filter(pl.col("crossed").is_not_null())
-		.explode("crossed")
-		.group_by("animal_id", pl.col("crossed").alias("antenna"))
-		.len("bad")
-	)
 	passes = pl.sum_horizontal("correct", "interpolated", "bad")
 
-	antennas = sorted(topology.antennas(antenna_combinations))
+	antennas = sorted(topology.antennas(recording.layout.antenna_combinations))
 	grid = grids.build_animal_grid(recording, "animal_id").join(
 		pl.LazyFrame({"antenna": antennas}, schema={"antenna": pl.Categorical()}), how="cross"
 	)
 
 	return (
-		grid.join(read, on=["animal_id", "antenna"], how="left")
-		.join(bad, on=["animal_id", "antenna"], how="left")
-		.with_columns(pl.col("correct", "interpolated", "bad").fill_null(0).cast(pl.UInt32))
+		grid.join(_count_passes(recording), on=["animal_id", "antenna"], how="left")
+		.with_columns(pl.col("correct", "interpolated", "bad").fill_null(0))
 		.with_columns(
 			pl.when(passes > 0)
 			.then(100 * (pl.col("interpolated") + pl.col("bad")) / passes)
@@ -398,4 +418,113 @@ def build_recording_quality(recording: Recording, params: AnalysisParams) -> pl.
 			.alias("miss_rate")
 		)
 		.sort("animal_id", "antenna")
+	)
+
+
+@DataFrameRegistry.register("recording_quality_hourly")
+def build_recording_quality_hourly(recording: Recording, params: AnalysisParams) -> pl.LazyFrame:
+	"""Frame of when the passes of ``recording_quality`` were caught or missed.
+
+	Returns:
+		One row per hour, animal and antenna that saw a pass, with the ``correct``,
+		``interpolated`` and ``bad`` counts. Hours without one have no row.
+	"""
+	return (
+		_count_passes(recording, "day", "phase", "hour")
+		.pipe(grids.assign_phase_count, recording)
+		.select(*CALENDAR_COLUMNS, "animal_id", "antenna", "correct", "interpolated", "bad")
+		.sort("day", "hour", "phase_count", "animal_id", "antenna")
+	)
+
+
+#: An animal unread for this long, this much of it dark, is reported as silent. Mice sleep
+#: through whole light phases, so length alone would report resting ones.
+SILENCE = dt.timedelta(hours=12)
+SILENCE_DARK = dt.timedelta(hours=3)
+
+#: Silences with fewer reads than this between them are one silence.
+SILENCE_STRAY_READS = 20
+
+
+@DataFrameRegistry.register("silences")
+def build_silences(recording: Recording, params: AnalysisParams) -> pl.LazyFrame:
+	"""Frame of the stretches in which an animal stopped being read.
+
+	Built on the raw reads, since ``main_df`` closes every track with rows of its own.
+	Why an animal went silent is not in the data: it may be gone, or its transponder may
+	have failed while it lives on among the others. So this reports, and corrects nothing.
+	Only time between the cohort's first and last read counts, less the recording gaps.
+
+	Returns:
+		One row per silence of at least :data:`SILENCE`, :data:`SILENCE_DARK` of it in the
+		dark phase: its ``start`` and ``end``, the ``duration`` and ``dark_duration``
+		recorded in between, the stray ``reads`` inside it, and ``to_end``, whether the
+		animal was never read again.
+	"""
+	start, end = recording.timeline.local_span
+	zone = recording.timeline.recording_timezone
+	stops = [(gap.start.astimezone(zone), gap.end.astimezone(zone)) for gap in recording.boundaries]
+	none = pl.duration(microseconds=0)
+
+	def recorded(onset: pl.Expr, offset: pl.Expr) -> pl.Expr:
+		"""How much of ``onset`` to ``offset`` was recorded; zero when they are reversed."""
+		lost = [
+			pl.max_horizontal(
+				pl.min_horizontal(offset, stop) - pl.max_horizontal(onset, begin), none
+			)
+			for begin, stop in stops
+		]
+		return pl.max_horizontal(offset - onset - pl.sum_horizontal(none, *lost), none)
+
+	reads = recording.data.filter(pl.col("datetime").is_between(start, end)).select(
+		"animal_id", "datetime", read=pl.lit(1)
+	)
+	# The cohort's first and last read bound every animal's track, one never read included.
+	bounds = grids.build_animal_grid(recording, "animal_id").join(
+		pl.concat([reads.select(pl.min("datetime")), reads.select(pl.max("datetime"))]), how="cross"
+	)
+	unread = (
+		pl.concat([reads, bounds.select("animal_id", "datetime", read=pl.lit(0))])
+		.sort("animal_id", "datetime", pl.col("read") == 0)
+		.with_columns(count=pl.col("read").cum_sum().over("animal_id"))
+		.select(
+			"animal_id",
+			pl.col("datetime").shift(1).over("animal_id").alias("start"),
+			pl.col("datetime").alias("end"),
+			pl.col("count").shift(1).over("animal_id"),
+			to_end=pl.col("read") == 0,
+		)
+		.filter(recorded(pl.col("start"), pl.col("end")) >= SILENCE)
+	)
+	stray = pl.col("count").diff().over("animal_id")
+	silences = (
+		unread.with_columns(
+			run=(stray >= SILENCE_STRAY_READS).fill_null(True).cum_sum().over("animal_id")
+		)
+		.group_by("animal_id", "run")
+		.agg(
+			pl.min("start"),
+			pl.max("end"),
+			reads=(pl.max("count") - pl.min("count")).cast(pl.UInt32),
+			to_end=pl.col("to_end").any(),
+		)
+	)
+	dark = (
+		grids.phase_cells(recording)
+		.filter(pl.col("phase").cast(pl.String) == "dark_phase")
+		.select("cell_start", "cell_end")
+	)
+
+	return (
+		silences.join(dark, how="cross")
+		.group_by("animal_id", "start", "end", "reads", "to_end")
+		.agg(
+			dark_duration=recorded(
+				pl.max_horizontal("start", "cell_start"), pl.min_horizontal("end", "cell_end")
+			).sum()
+		)
+		.filter(pl.col("dark_duration") >= SILENCE_DARK)
+		.with_columns(duration=recorded(pl.col("start"), pl.col("end")))
+		.select("animal_id", "start", "end", "duration", "dark_duration", "reads", "to_end")
+		.sort("animal_id", "start")
 	)

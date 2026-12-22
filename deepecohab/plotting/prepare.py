@@ -1101,29 +1101,133 @@ def prep_social_stability(
 	)
 
 
-def prep_quality_heatmap(context: PlotContext, animals: list[str]) -> tuple[np.ndarray, list[str]]:
-	"""Miss rate per animal and antenna, as an animal-by-antenna matrix.
+QualityFocus = Literal["antenna", "animal"]
 
-	``recording_quality`` already has one row per animal and antenna - it is built
-	from a cross join - so no zero-filling scaffold is needed here, unlike the pair
-	matrices.
+#: Hours per column of the quality timeline. In an hour, one antenna in five sees too few
+#: passes to judge. A divisor of 24, so every day starts on a new column.
+QUALITY_BIN_HOURS = 3
 
-	Returns:
-		The matrix, its rows in ``animals`` order, and the antenna column labels.
+#: A cell with fewer passes than this is not judged: one miss would already colour it.
+MIN_QUALITY_PASSES = 20
+
+
+def _binned_passes(passes: pl.LazyFrame) -> pl.LazyFrame:
+	"""Passes and misses per animal, antenna and bin, with what the animal's antennas explain.
+
+	``expected`` is the misses the animal would have had at the rate its cage-mates were
+	missed by the same antenna in the same bin. The animal is left out of that rate, so a
+	weak tag cannot raise it and hide itself. It is null where no cage-mate passed.
+
+	Args:
+		passes: rows of ``recording_quality_hourly``.
 	"""
-	frame = context.table("recording_quality")
-	antennas = [str(antenna) for antenna in sorted(frame["antenna"].unique().to_list())]
+	elapsed = (pl.col("day").cast(pl.Int32) - 1) * 24 + pl.col("hour")
+	cell = ["antenna", "start"]
+	others_passes = pl.col("passes").sum().over(cell) - pl.col("passes")
+	others_missed = pl.col("missed").sum().over(cell) - pl.col("missed")
 
-	wide = (
-		frame.pivot(on="antenna", index="animal_id", values="miss_rate")
-		.with_columns(pl.col("animal_id").cast(pl.String))
-		.sort(
-			pl.col("animal_id").replace_strict(animals, range(len(animals)), return_dtype=pl.Int32)
+	return (
+		passes.with_columns(
+			pl.col("animal_id", "antenna").cast(pl.String),
+			start=elapsed // QUALITY_BIN_HOURS * QUALITY_BIN_HOURS,
+			missed=(pl.col("interpolated") + pl.col("bad")).cast(pl.Int64),
 		)
-		.select(antennas)
+		.with_columns(passes=pl.col("correct") + pl.col("missed"))
+		.group_by("animal_id", *cell)
+		.agg(pl.col("passes", "missed").sum())
+		.with_columns(
+			expected=pl.when(others_passes > 0).then(
+				pl.col("passes") * others_missed / others_passes
+			)
+		)
 	)
 
-	return wide.to_numpy(), antennas
+
+def _miss_rates(binned: pl.LazyFrame, focus: QualityFocus, *by: str) -> pl.DataFrame:
+	"""``_binned_passes`` pooled per antenna or animal, and ``by``, as percentages.
+
+	Returns:
+		``total`` passes, and of those the ``passes`` the rates rest on, ``missed`` and the
+		raw ``miss_rate``. An antenna adds its
+		``top_animal``, the one it missed most, and ``top_missed``. An animal adds the
+		``expected_rate`` its antennas explain and ``excess_rate``, what is left, never
+		below zero; its rates rest on the passes that have a cage-mate's to compare with.
+	"""
+	rate = (100 * pl.col("missed") / pl.col("passes")).alias("miss_rate")
+	if focus == "antenna":
+		worst = pl.struct(-pl.col("missed"), "animal_id")
+		by_animal = binned.group_by("antenna", "animal_id", *by).agg(
+			pl.col("passes", "missed").sum()
+		)
+		pooled = by_animal.group_by("antenna", *by).agg(
+			pl.col("passes", "missed").sum(),
+			top_animal=pl.col("animal_id").sort_by(worst).first(),
+			top_missed=pl.col("missed").max(),
+		)
+		return (
+			pooled.with_columns(rate, total="passes")
+			.sort("antenna", *by)
+			.collect(engine="in-memory")
+		)
+
+	return (
+		binned.group_by("animal_id", *by)
+		.agg(
+			pl.col("passes", "missed", "expected").filter(pl.col("expected").is_not_null()).sum(),
+			total=pl.col("passes").sum(),
+		)
+		.with_columns(rate, expected_rate=100 * pl.col("expected") / pl.col("passes"))
+		.with_columns(
+			excess_rate=(pl.col("miss_rate") - pl.col("expected_rate")).clip(lower_bound=0)
+		)
+		.drop("expected")
+		.sort("animal_id", *by)
+		.collect(engine="in-memory")
+	)
+
+
+def prep_quality_timeline(
+	context: PlotContext,
+	days_range: tuple[int, int],
+	granularity: Granularity,
+	hours_range: tuple[int, int] | None,
+	focus: QualityFocus,
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+	"""Missed passes over time, per antenna or per animal.
+
+	Returns:
+		One row per antenna or animal and bin of :data:`QUALITY_BIN_HOURS` that saw a
+		pass, ``start`` being the bin's first hour since the experiment start and
+		``judged`` whether its rates rest on :data:`MIN_QUALITY_PASSES`; and one row per
+		antenna or animal pooled over the window. The other columns are those of
+		:func:`_miss_rates`.
+	"""
+	binned = _binned_passes(
+		context.table("recording_quality_hourly")
+		.lazy()
+		.filter(window_filter(days_range, granularity, hours_range))
+	)
+	cells = _miss_rates(binned, focus, "start").with_columns(
+		judged=pl.col("passes") >= MIN_QUALITY_PASSES
+	)
+
+	return cells, _miss_rates(binned, focus).filter(pl.col("passes") > 0)
+
+
+def prep_silences(context: PlotContext) -> pl.DataFrame:
+	"""Each silence with ``x0`` and ``x1``, its start and end in hours since the experiment start.
+
+	Empty for a recording analysed before silences were looked for.
+	"""
+	if "silences" not in context or context.experiment_start is None:
+		return pl.DataFrame(schema={"animal_id": pl.String, "x0": pl.Float64, "x1": pl.Float64})
+
+	origin = pl.lit(context.experiment_start)
+	return context.table("silences").with_columns(
+		pl.col("animal_id").cast(pl.String),
+		x0=(pl.col("start") - origin).dt.total_seconds() / 3600,
+		x1=(pl.col("end") - origin).dt.total_seconds() / 3600,
+	)
 
 
 #: The kinds of pass ``recording_quality`` counts, in stacking order.

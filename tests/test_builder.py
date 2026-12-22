@@ -524,6 +524,7 @@ def test_heatmap_draws_one_cell_per_hour_averaging_detail(frame, fields):
 	fig, _notes = figure.build_figure(frame, state, fields)
 
 	assert fig.data[0].histfunc == "avg"
+	assert fig.data[0].meta == "tiles"
 	assert list(fig.data[0].x) == [0, 1]
 	assert fig.data[0].xbins.size == 1
 

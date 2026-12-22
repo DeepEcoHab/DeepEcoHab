@@ -92,6 +92,16 @@ def cell_starts(recording: Recording) -> pl.Series:
 	return _time_cells(recording).select("bin_start").collect().to_series()
 
 
+def phase_cells(recording: Recording) -> pl.LazyFrame:
+	"""The time grid's cells as ``phase`` intervals, from ``cell_start`` to ``cell_end``."""
+	window_end = pl.lit(recording.timeline.local_span[1])
+	return _time_cells(recording).select(
+		"phase",
+		pl.col("bin_start").alias("cell_start"),
+		pl.col("bin_start").shift(-1).fill_null(window_end).alias("cell_end"),
+	)
+
+
 def _time_cells(recording: Recording) -> pl.LazyFrame:
 	"""The time grid's cells in order, each with the ``bin_start`` instant it opens at."""
 	timezone = recording.timeline.recording_timezone

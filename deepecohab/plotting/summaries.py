@@ -3,6 +3,7 @@ from typing import Any
 import polars as pl
 
 from deepecohab.core.data_model import Layout
+from deepecohab.plotting import prepare
 from deepecohab.plotting.context import PlotContext
 
 
@@ -29,6 +30,37 @@ def quality_summary(context: PlotContext) -> dict[str, Any]:
 			.with_columns(rate)
 			.iter_rows(named=True)
 		},
+	}
+
+
+def weakest_links(context: PlotContext) -> dict[str, dict[str, Any] | None]:
+	"""The antenna and the tag that missed the most over the whole recording.
+
+	Returns:
+		``antenna``: the row with the highest ``miss_rate``, plus the ``peak_rate`` of its
+		worst bin and the ``peak_day`` that fell on, None when no bin had enough passes.
+		``animal``: the row with the highest ``excess_rate``. Either is None when nothing
+		could be judged. The columns are those of the quality timeline.
+	"""
+	window = context.axis_range("day")
+	bins, antennas = prepare.prep_quality_timeline(context, window, "day", None, "antenna")
+	_, animals = prepare.prep_quality_timeline(context, window, "day", None, "animal")
+
+	antenna = max(antennas.iter_rows(named=True), key=lambda row: row["miss_rate"], default=None)
+	if antenna is not None:
+		peak = max(
+			bins.filter(pl.col("antenna") == antenna["antenna"], "judged").iter_rows(named=True),
+			key=lambda row: row["miss_rate"],
+			default=None,
+		)
+		antenna["peak_rate"] = peak and peak["miss_rate"]
+		antenna["peak_day"] = peak and peak["start"] // 24 + 1
+
+	return {
+		"antenna": antenna,
+		"animal": max(
+			animals.iter_rows(named=True), key=lambda row: row["excess_rate"], default=None
+		),
 	}
 
 
