@@ -1665,6 +1665,22 @@ code {
 	letter-spacing: -0.02em;
 }
 
+.deh-silence-warning {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	margin: 4px 16px 14px;
+	padding: 8px 12px;
+	border-radius: 8px;
+	background: var(--warn-soft);
+	color: var(--warn);
+	font-size: 13px;
+}
+
+.deh-silence-warning > :first-child {
+	flex: none;
+}
+
 .deh-silent-mark {
 	margin-left: 6px;
 	color: var(--warn);

@@ -574,7 +574,7 @@ def _quality_summary_children(context: PlotContext) -> list:
 	# From the raw reads alone, so it shows before analysis too.
 	strip = _interruption_strip(context.recording.timeline, gaps, context.silences.to_dicts())
 	if "antenna_passes" not in context:
-		return [header, _needs("antenna_passes"), strip]
+		return [header, _needs("antenna_passes"), strip, _silence_warning(context)]
 
 	quality = summaries.quality_summary(context)
 	tiles = [
@@ -593,7 +593,25 @@ def _quality_summary_children(context: PlotContext) -> list:
 		tiles.insert(0, ("Position unknown", f"{share:.2f}%", _quality_badge(share)))
 	tiles += _weakest_tiles(context)
 	tiles += [*_window_tiles(context.recording.timeline), _gap_tile(gaps)]
-	return [header, _tiles(tiles), strip]
+	return [header, _tiles(tiles), strip, _silence_warning(context)]
+
+
+def _silence_warning(context: PlotContext) -> html.P | None:
+	"""What a silent animal does to the results, spelled out; None when none went silent."""
+	if context.silences.is_empty():
+		return None
+	return html.P(
+		[
+			icon("alert-triangle", size=16),
+			html.Span(
+				"A silent animal still counts as a partner, so its cage-mates' rates per partner "
+				"(time together, encounters, chasing) read too low while it is silent, and so do "
+				"its own chasing rates. It may be gone, or only its transponder. If you know the "
+				"cause, record it in the animal's notes."
+			),
+		],
+		className="deh-silence-warning",
+	)
 
 
 def _weakest_tiles(context: PlotContext) -> list:
@@ -772,8 +790,7 @@ def _interruption_strip(
 				row["start"],
 				row["end"],
 				"var(--warn)",
-				f"{meaning}\nIt may be gone, or only its transponder: rates per partner still "
-				"count it.",
+				meaning,
 			)
 		)
 	for animal, bars in by_animal.items():

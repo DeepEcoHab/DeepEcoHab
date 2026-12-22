@@ -4,6 +4,7 @@ import contextlib
 import datetime as dt
 import math
 
+import polars as pl
 import pytest
 import strategies
 from dash import Dash
@@ -359,6 +360,15 @@ def _tunnel(number: int, start: str, end: str) -> dict:
 
 def _habitat(cages: list[dict], tunnels: list[dict]) -> Layout:
 	return Layout(cages=cages, tunnels=tunnels, antenna_combinations={}, tunnels_map={})
+
+
+def test_a_silence_warns_about_rates_per_partner_in_plain_sight():
+	context = AttributeDict(silences=pl.DataFrame({"animal_id": ["A"]}))
+
+	warning = recording._silence_warning(context)
+
+	assert "rates per partner" in str(warning)
+	assert recording._silence_warning(AttributeDict(silences=pl.DataFrame())) is None
 
 
 def test_silences_get_a_lane_per_animal_under_the_gaps():
