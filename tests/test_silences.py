@@ -1,4 +1,4 @@
-"""Tests for build_silences: which stretches without a read are reported, and how they join.
+"""Tests for Recording.silences: which stretches without a read are reported, and how they join.
 
 The recording's phases decide what is dark, so each case places reads relative to the
 experiment start, which is the dark onset, and keeps a second animal reading throughout.
@@ -9,8 +9,7 @@ import datetime as dt
 import polars as pl
 import strategies
 
-from deepecohab.core.data_model import AnalysisParams, Boundary
-from deepecohab.core.recording_pipeline import build_silences
+from deepecohab.core.data_model import Boundary
 
 DAYS = 4
 
@@ -45,7 +44,7 @@ def silences(hours: list[float], boundaries: list[tuple[float, float]] = ()) -> 
 		},
 		schema=recording.data_schema,
 	)
-	result = build_silences(recording, AnalysisParams()).collect()
+	result = recording.silences()
 	assert set(result["animal_id"].cast(pl.String)) <= {"A"}
 	hour = dt.timedelta(hours=1)
 	return [

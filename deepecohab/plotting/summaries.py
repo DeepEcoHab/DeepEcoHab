@@ -13,7 +13,7 @@ def quality_summary(context: PlotContext) -> dict[str, Any]:
 	Returns:
 		The pooled counts and miss rate, plus ``antenna_stats``: the same per antenna.
 	"""
-	frame = context.table("recording_quality").with_columns(pl.col("animal_id").cast(pl.String))
+	frame = context.table("antenna_passes").with_columns(pl.col("animal_id").cast(pl.String))
 	counts = pl.col("correct", "interpolated", "bad").sum()
 	missed = pl.col("interpolated") + pl.col("bad")
 	passes = pl.col("correct") + missed
@@ -39,28 +39,25 @@ def weakest_links(context: PlotContext) -> dict[str, dict[str, Any] | None]:
 	Returns:
 		``antenna``: the row with the highest ``miss_rate``, plus the ``peak_rate`` of its
 		worst bin and the ``peak_day`` that fell on, None when no bin had enough passes.
-		``animal``: the row with the highest ``excess_rate``. Either is None when nothing
-		could be judged. The columns are those of the quality timeline.
+		``animal``: the row with the highest ``excess_rate``. Either is None when none had
+		enough passes to judge. The columns are those of the quality timeline.
 	"""
-	window = context.axis_range("day")
-	bins, antennas = prepare.prep_quality_timeline(context, window, "day", None, "antenna")
-	_, animals = prepare.prep_quality_timeline(context, window, "day", None, "animal")
+	binned = prepare.binned_passes(context, context.axis_range("day"), "day")
 
-	antenna = max(antennas.iter_rows(named=True), key=lambda row: row["miss_rate"], default=None)
+	def worst(rates: pl.DataFrame, by: str) -> dict[str, Any] | None:
+		rows = rates.filter("judged").iter_rows(named=True)
+		return max(rows, key=lambda row: row[by], default=None)
+
+	antenna = worst(prepare.miss_rates(binned, "antenna"), "miss_rate")
 	if antenna is not None:
-		peak = max(
-			bins.filter(pl.col("antenna") == antenna["antenna"], "judged").iter_rows(named=True),
-			key=lambda row: row["miss_rate"],
-			default=None,
-		)
+		bins = prepare.miss_rates(binned, "antenna", "start").filter(antenna=antenna["antenna"])
+		peak = worst(bins, "miss_rate")
 		antenna["peak_rate"] = peak and peak["miss_rate"]
 		antenna["peak_day"] = peak and peak["start"] // 24 + 1
 
 	return {
 		"antenna": antenna,
-		"animal": max(
-			animals.iter_rows(named=True), key=lambda row: row["excess_rate"], default=None
-		),
+		"animal": worst(prepare.miss_rates(binned, "animal"), "excess_rate"),
 	}
 
 
@@ -68,7 +65,7 @@ def reads_by_animal(context: PlotContext) -> dict[str, dict[str, int]]:
 	"""Each animal's ``correct``, ``interpolated`` and ``bad`` passes over every antenna."""
 	return {
 		row.pop("animal_id"): row
-		for row in context.table("recording_quality")
+		for row in context.table("antenna_passes")
 		.group_by(pl.col("animal_id").cast(pl.String))
 		.agg(pl.col("correct", "interpolated", "bad").sum())
 		.iter_rows(named=True)

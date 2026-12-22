@@ -164,9 +164,7 @@ Polars `Duration`s: `pl.col("time_in_position").dt.total_seconds()`.
 | `time_grid` | hour of the recording (two rows where a phase boundary falls inside it) | the calendar columns only |
 | `phase_durations` | phase occurrence | `duration` |
 | `event_bouts` | event bout × hour it overlaps | `event`, `position`, `animals` (null: all), `start`, `end` |
-| `recording_quality` | animal × antenna | `correct`, `interpolated`, `bad`, `miss_rate` |
-| `recording_quality_hourly` | hour × animal × antenna | `correct`, `interpolated`, `bad` |
-| `silences` | stretch an animal was not read in | `start`, `end`, `duration`, `dark_duration`, `reads`, `to_end` |
+| `antenna_passes` | hour × animal × antenna | `correct`, `interpolated`, `bad` |
 | `activity_df` | hour × animal × position | `time_in_position`, `visits_to_position`, `time_alone` |
 | `match_df` | chasing event | `winner`, `loser`, `position`, `chasing_length` |
 | `chasings_df` | hour × chaser × chased × tunnel | `chasings` |
@@ -175,7 +173,7 @@ Polars `Duration`s: `pl.col("time_in_position").dt.total_seconds()`.
 | `incohort_sociability` | phase occurrence × pair | `proportion_together`, `sociability` |
 | `feature_df` | hour × animal × metric × position | `value`, `exposure` |
 
-`chasings_df`, `pairwise_meetings` and `recording_quality_hourly` hold only the hours something happened; a missing row
+`chasings_df` and `pairwise_meetings` hold only the hours something happened; a missing row
 is zero, and `time_grid` lists every hour, for averaging over them.
 
 :::{dropdown} How each measure is defined
@@ -203,11 +201,14 @@ their cage preferences explain.
 **Silences.** An animal is silent when it is not read for 12 h or more, at least 3 of them in
 the dark phase; recording gaps do not count, and silences with fewer than 20 reads between them are
 one. The cause is not in the data - the animal may be gone, or only its transponder - so nothing is
-corrected: rates per partner still count a silent animal.
+corrected: rates per partner still count a silent animal. `recording.silences()` lists them from the
+raw reads, before or after analysis: `start`, `end`, `duration`, `dark_duration`, `reads` in between
+and `to_end`, whether the animal was never read again.
 
-**Recording quality.** When an animal appears at an antenna the layout does not connect to its
+**Antenna passes.** When an animal appears at an antenna the layout does not connect to its
 previous one, the antennas on the only shortest route between them count as missed.
-`miss_rate` is a lower bound: many missed reads leave no trace. Pivot it animal × antenna: a
+The share missed is `(interpolated + bad)` over all passes, each summed over the grouping you want
+first. It is a lower bound: many missed reads leave no trace. Pivot it animal × antenna: a
 faulty antenna shows as a column, a faulty tag as a row.
 :::
 

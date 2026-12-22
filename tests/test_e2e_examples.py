@@ -115,14 +115,11 @@ def test_reload_finds_every_recording(project):
 
 @pytest.mark.parametrize("step", STEPS)
 def test_step_produced_a_nonempty_table(project, step):
-	"""Every registered step ran for every recording and wrote a non-empty parquet.
-
-	``silences`` may be empty: no row means no animal stopped being read.
-	"""
+	"""Every registered step ran for every recording and wrote a non-empty parquet."""
 	for recording in project.recordings:
 		assert deh.recording_status(recording.root)[step], f"{recording.name}: {step} not built"
 		rows = recording.load_results(step).select(pl.len()).collect().item()
-		assert rows > 0 or step == "silences"
+		assert rows > 0
 
 
 def test_rerunning_the_analysis_skips_finished_steps(project):

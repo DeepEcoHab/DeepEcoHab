@@ -16,7 +16,7 @@ import strategies
 from test_project_table import make_recording, raw_reads, write_recording
 
 from deepecohab.core.data_model import AnalysisParams, Layout, Project, Recording
-from deepecohab.core.recording_pipeline import build_main_df, build_recording_quality
+from deepecohab.core.recording_pipeline import build_antenna_passes, build_main_df
 
 NAME = "stopped"
 
@@ -93,8 +93,8 @@ def test_quality_counts_only_the_analysed_window(recording):
 	start, end = recording.timeline.local_span
 	in_window = recording.data.filter(pl.col("datetime").is_between(start, end)).collect()
 
-	quality = build_recording_quality(recording, AnalysisParams()).collect()
-	unbounded = build_recording_quality(
+	quality = build_antenna_passes(recording, AnalysisParams()).collect()
+	unbounded = build_antenna_passes(
 		copy.replace(recording, boundaries=[]), AnalysisParams()
 	).collect()
 
@@ -103,7 +103,6 @@ def test_quality_counts_only_the_analysed_window(recording):
 	assert quality["interpolated"].sum() == in_window["inserted"].sum()
 	assert quality["bad"].sum() == 0
 	assert unbounded["bad"].sum() == recording.cohort.n_mice
-	assert quality["miss_rate"].is_between(0, 100).all()
 
 
 def test_a_recording_without_a_stored_diagnostic_fails_to_load(tmp_path):

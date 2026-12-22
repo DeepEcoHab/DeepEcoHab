@@ -53,6 +53,16 @@ def get_hour(recording: Recording, datetime_column: str = "datetime") -> pl.Expr
 	return (_elapsed_hours(recording, datetime_column) % 24).cast(pl.UInt8).alias("hour")
 
 
+def cell_label(recording: Recording) -> pl.Expr:
+	"""Expression giving the instant that decides which cell of the time grid a row belongs to.
+
+	The analysed window is half-open, so a row on its very end belongs to the last hour
+	rather than opening one the grid does not have.
+	"""
+	last = recording.timeline.local_span[1] - dt.timedelta(microseconds=1)
+	return pl.min_horizontal("datetime", pl.lit(last)).alias("__label")
+
+
 def assign_phase_count(frame: pl.LazyFrame, recording: Recording) -> pl.LazyFrame:
 	"""Frame with ``phase_count`` attached, looked up from the time grid.
 
@@ -90,16 +100,6 @@ def cell_starts(recording: Recording) -> pl.Series:
 	or day into the next, so each piece belongs wholly to the cell it starts in.
 	"""
 	return _time_cells(recording).select("bin_start").collect().to_series()
-
-
-def phase_cells(recording: Recording) -> pl.LazyFrame:
-	"""The time grid's cells as ``phase`` intervals, from ``cell_start`` to ``cell_end``."""
-	window_end = pl.lit(recording.timeline.local_span[1])
-	return _time_cells(recording).select(
-		"phase",
-		pl.col("bin_start").alias("cell_start"),
-		pl.col("bin_start").shift(-1).fill_null(window_end).alias("cell_end"),
-	)
 
 
 def _time_cells(recording: Recording) -> pl.LazyFrame:

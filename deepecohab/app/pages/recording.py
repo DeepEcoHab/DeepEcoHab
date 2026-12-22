@@ -569,10 +569,13 @@ def _quality_summary_children(context: PlotContext) -> list:
 		"interpolated them or they stay unresolved: an animal that turns up at an antenna "
 		"the layout does not join to its previous one crossed antennas that never fired.",
 	)
-	if "recording_quality" not in context:
-		return [header, _needs("recording_quality")]
-
 	assert context.recording is not None
+	gaps = context.recording.analysed_gaps()
+	# From the raw reads alone, so it shows before analysis too.
+	strip = _interruption_strip(context.recording.timeline, gaps, context.silences.to_dicts())
+	if "antenna_passes" not in context:
+		return [header, _needs("antenna_passes"), strip]
+
 	quality = summaries.quality_summary(context)
 	tiles = [
 		(
@@ -588,15 +591,9 @@ def _quality_summary_children(context: PlotContext) -> list:
 	if "activity_df" in context and "phase_durations" in context:
 		share = services.missing_time(context)["mean_share"]
 		tiles.insert(0, ("Position unknown", f"{share:.2f}%", _quality_badge(share)))
-	if "recording_quality_hourly" in context:
-		tiles += _weakest_tiles(context)
-	gaps = context.recording.analysed_gaps()
+	tiles += _weakest_tiles(context)
 	tiles += [*_window_tiles(context.recording.timeline), _gap_tile(gaps)]
-	checked = "silences" in context
-	silences = context.table("silences").to_dicts() if checked else []
-	strip = _interruption_strip(context.recording.timeline, gaps, silences)
-	hint = None if checked else "Run analysis to check for animals that stopped being read."
-	return [header, _tiles(tiles), strip, hint and html.P(hint, className="deh-strip-hint deh-sub")]
+	return [header, _tiles(tiles), strip]
 
 
 def _weakest_tiles(context: PlotContext) -> list:
@@ -998,7 +995,7 @@ def _quality_missing_children(context: PlotContext, color_by: str) -> list:
 		"passes were caught.",
 		maximize=True,
 	)
-	needed = ("activity_df", "phase_durations", "recording_quality")
+	needed = ("activity_df", "phase_durations", "antenna_passes")
 	missing = [table for table in needed if table not in context]
 	if missing:
 		return [header, _needs(*missing), html.Footer(_reads(needed), className="deh-card-foot")]
@@ -1086,9 +1083,9 @@ def _habitat_card_children(context: PlotContext, height: int) -> list:
 	# quality table to band them by.
 	antenna_stats = None
 	reads = ("layout",)
-	if "recording_quality" in context:
+	if "antenna_passes" in context:
 		antenna_stats = summaries.quality_summary(context)["antenna_stats"]
-		reads = ("layout", "recording_quality")
+		reads = ("layout", "antenna_passes")
 
 	return [
 		header,
@@ -1614,8 +1611,7 @@ def _cohort_card_children(context: PlotContext, color_by: str) -> list:
 		return [header, _needs("animals")]
 
 	mapping, animals = resolve_colors(context, color_by), context.animals.sort("animal_id")
-	silences = context.table("silences") if "silences" in context else None
-	silent = set() if silences is None else set(silences["animal_id"].to_list())
+	silent = set(context.silences["animal_id"])
 	table = html.Table(
 		[
 			html.Thead(

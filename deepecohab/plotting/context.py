@@ -90,6 +90,13 @@ class PlotContext:
 		"""Cohort metadata, one row per animal."""
 		return self.table("animals")
 
+	@cached_property
+	def silences(self) -> pl.DataFrame:
+		"""When animals stopped being read; empty for a context built without a recording."""
+		if self.recording is None:
+			return pl.DataFrame(schema=["animal_id", "start", "end"])
+		return self.recording.silences()
+
 	@property
 	def tunnels(self) -> list[str]:
 		"""Tunnel names: the positions that are neither cages nor the undefined sentinel.

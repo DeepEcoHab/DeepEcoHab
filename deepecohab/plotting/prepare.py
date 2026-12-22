@@ -1111,15 +1111,18 @@ QUALITY_BIN_HOURS = 3
 MIN_QUALITY_PASSES = 20
 
 
-def _binned_passes(passes: pl.LazyFrame) -> pl.LazyFrame:
+def binned_passes(
+	context: PlotContext,
+	days_range: tuple[int, int],
+	granularity: Granularity,
+	hours_range: tuple[int, int] | None = None,
+) -> pl.DataFrame:
 	"""Passes and misses per animal, antenna and bin, with what the animal's antennas explain.
 
 	``expected`` is the misses the animal would have had at the rate its cage-mates were
 	missed by the same antenna in the same bin. The animal is left out of that rate, so a
 	weak tag cannot raise it and hide itself. It is null where no cage-mate passed.
-
-	Args:
-		passes: rows of ``recording_quality_hourly``.
+	Bins without a pass have no row.
 	"""
 	elapsed = (pl.col("day").cast(pl.Int32) - 1) * 24 + pl.col("hour")
 	cell = ["antenna", "start"]
@@ -1127,7 +1130,10 @@ def _binned_passes(passes: pl.LazyFrame) -> pl.LazyFrame:
 	others_missed = pl.col("missed").sum().over(cell) - pl.col("missed")
 
 	return (
-		passes.with_columns(
+		context.table("antenna_passes")
+		.lazy()
+		.filter(window_filter(days_range, granularity, hours_range))
+		.with_columns(
 			pl.col("animal_id", "antenna").cast(pl.String),
 			start=elapsed // QUALITY_BIN_HOURS * QUALITY_BIN_HOURS,
 			missed=(pl.col("interpolated") + pl.col("bad")).cast(pl.Int64),
@@ -1135,48 +1141,51 @@ def _binned_passes(passes: pl.LazyFrame) -> pl.LazyFrame:
 		.with_columns(passes=pl.col("correct") + pl.col("missed"))
 		.group_by("animal_id", *cell)
 		.agg(pl.col("passes", "missed").sum())
+		.filter(pl.col("passes") > 0)
 		.with_columns(
 			expected=pl.when(others_passes > 0).then(
 				pl.col("passes") * others_missed / others_passes
 			)
 		)
+		.collect(engine="in-memory")
 	)
 
 
-def _miss_rates(binned: pl.LazyFrame, focus: QualityFocus, *by: str) -> pl.DataFrame:
-	"""``_binned_passes`` pooled per antenna or animal, and ``by``, as percentages.
+def miss_rates(binned: pl.DataFrame, focus: QualityFocus, *by: str) -> pl.DataFrame:
+	""":func:`binned_passes` pooled per antenna or animal, and ``by``, as percentages.
 
 	Returns:
 		``total`` passes, and of those the ``passes`` the rates rest on, ``missed`` and the
-		raw ``miss_rate``. An antenna adds its
-		``top_animal``, the one it missed most, and ``top_missed``. An animal adds the
-		``expected_rate`` its antennas explain and ``excess_rate``, what is left, never
-		below zero; its rates rest on the passes that have a cage-mate's to compare with.
+		raw ``miss_rate``, and ``judged``, whether they rest on
+		:data:`MIN_QUALITY_PASSES`. An antenna adds its ``top_animal``, the one it missed
+		most, and ``top_missed``. An animal adds the ``expected_rate`` its antennas explain
+		and ``excess_rate``, what is left, never below zero; its rates rest on the passes
+		that have a cage-mate's to compare with.
 	"""
 	rate = (100 * pl.col("missed") / pl.col("passes")).alias("miss_rate")
+	judged = (pl.col("passes") >= MIN_QUALITY_PASSES).alias("judged")
+	rows = binned.lazy()
 	if focus == "antenna":
 		worst = pl.struct(-pl.col("missed"), "animal_id")
-		by_animal = binned.group_by("antenna", "animal_id", *by).agg(
-			pl.col("passes", "missed").sum()
-		)
+		by_animal = rows.group_by("antenna", "animal_id", *by).agg(pl.col("passes", "missed").sum())
 		pooled = by_animal.group_by("antenna", *by).agg(
 			pl.col("passes", "missed").sum(),
 			top_animal=pl.col("animal_id").sort_by(worst).first(),
 			top_missed=pl.col("missed").max(),
 		)
 		return (
-			pooled.with_columns(rate, total="passes")
+			pooled.with_columns(rate, judged, total="passes")
 			.sort("antenna", *by)
 			.collect(engine="in-memory")
 		)
 
 	return (
-		binned.group_by("animal_id", *by)
+		rows.group_by("animal_id", *by)
 		.agg(
 			pl.col("passes", "missed", "expected").filter(pl.col("expected").is_not_null()).sum(),
 			total=pl.col("passes").sum(),
 		)
-		.with_columns(rate, expected_rate=100 * pl.col("expected") / pl.col("passes"))
+		.with_columns(rate, judged, expected_rate=100 * pl.col("expected") / pl.col("passes"))
 		.with_columns(
 			excess_rate=(pl.col("miss_rate") - pl.col("expected_rate")).clip(lower_bound=0)
 		)
@@ -1197,40 +1206,35 @@ def prep_quality_timeline(
 
 	Returns:
 		One row per antenna or animal and bin of :data:`QUALITY_BIN_HOURS` that saw a
-		pass, ``start`` being the bin's first hour since the experiment start and
-		``judged`` whether its rates rest on :data:`MIN_QUALITY_PASSES`; and one row per
-		antenna or animal pooled over the window. The other columns are those of
-		:func:`_miss_rates`.
+		pass, ``start`` being the bin's first hour since the experiment start; and one row
+		per antenna or animal pooled over the window. The other columns are those of
+		:func:`miss_rates`.
 	"""
-	binned = _binned_passes(
-		context.table("recording_quality_hourly")
-		.lazy()
-		.filter(window_filter(days_range, granularity, hours_range))
-	)
-	cells = _miss_rates(binned, focus, "start").with_columns(
-		judged=pl.col("passes") >= MIN_QUALITY_PASSES
-	)
+	binned = binned_passes(context, days_range, granularity, hours_range)
 
-	return cells, _miss_rates(binned, focus).filter(pl.col("passes") > 0)
+	return (
+		miss_rates(binned, focus, "start"),
+		miss_rates(binned, focus).filter(pl.col("passes") > 0),
+	)
 
 
 def prep_silences(context: PlotContext) -> pl.DataFrame:
 	"""Each silence with ``x0`` and ``x1``, its start and end in hours since the experiment start.
 
-	Empty for a recording analysed before silences were looked for.
+	Empty for a context without a recording's start to count from.
 	"""
-	if "silences" not in context or context.experiment_start is None:
+	if context.experiment_start is None or context.silences.is_empty():
 		return pl.DataFrame(schema={"animal_id": pl.String, "x0": pl.Float64, "x1": pl.Float64})
 
 	origin = pl.lit(context.experiment_start)
-	return context.table("silences").with_columns(
+	return context.silences.with_columns(
 		pl.col("animal_id").cast(pl.String),
 		x0=(pl.col("start") - origin).dt.total_seconds() / 3600,
 		x1=(pl.col("end") - origin).dt.total_seconds() / 3600,
 	)
 
 
-#: The kinds of pass ``recording_quality`` counts, in stacking order.
+#: The kinds of pass ``antenna_passes`` counts, in stacking order.
 READ_KINDS = ("correct", "interpolated", "bad")
 
 
@@ -1248,7 +1252,7 @@ def prep_quality_by_antenna(context: PlotContext) -> pl.DataFrame:
 	passes = pl.sum_horizontal(READ_KINDS)
 
 	return (
-		context.table("recording_quality")
+		context.table("antenna_passes")
 		.lazy()
 		.group_by("antenna")
 		.agg(pl.col(READ_KINDS).sum())

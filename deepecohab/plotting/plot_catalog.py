@@ -717,7 +717,7 @@ def social_stability(
 		"tag. Beside names: rate over the window. Grey: under 20 passes, too few to judge; "
 		"blank: none; hatched: animal silent."
 	),
-	requires=("recording_quality", "recording_quality_hourly", "animals"),
+	requires=("antenna_passes", "animals"),
 )
 def quality_timeline(
 	context: PlotContext,
@@ -733,8 +733,8 @@ def quality_timeline(
 	cells, overall = prepare.prep_quality_timeline(context, window, granularity, hours_range, focus)
 	labels = dict(zip(context.animal_ids, animal_labels(context, label_by), strict=True))
 	if focus == "antenna":
-		# From the whole-recording table: it has a row for an antenna that saw nothing at all.
-		antennas = context.table("recording_quality")["antenna"].cast(pl.String)
+		# From the whole table, not the cells: it has rows for an antenna that saw nothing at all.
+		antennas = context.table("antenna_passes")["antenna"].cast(pl.String)
 		rows = {antenna: antenna for antenna in sorted(antennas.unique())}
 		cells = cells.with_columns(pl.col("top_animal").replace(labels))
 	else:
@@ -755,7 +755,7 @@ def quality_timeline(
 		"nothing filled it in. Steps across a recording stop don't count. Bars pool the "
 		"cohort; a thick top flags a marginal antenna."
 	),
-	requires=("recording_quality",),
+	requires=("antenna_passes",),
 )
 def quality_by_antenna(context: PlotContext) -> Figure:
 	"""Pooled over the cohort, so a marginal antenna stands out first."""
