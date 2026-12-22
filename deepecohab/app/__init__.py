@@ -4,6 +4,7 @@ from importlib.metadata import version
 
 import dash
 import dash_mantine_components as dmc
+import plotly.io as pio
 from dash import ALL, ClientsideFunction, Dash, Input, Output, State, _dash_renderer, dcc, html
 from dash.exceptions import PreventUpdate
 
@@ -34,6 +35,10 @@ _ACCENT = [
 
 def create_app() -> Dash:
 	"""Build the Dash application; call once per process."""
+	# Dash encodes every response through plotly, which picks orjson whenever it is installed.
+	# orjson.dumps has unfixed heap overflows (CVE-2026-111186, CVE-2026-120506), and an
+	# install from before it was dropped as a dependency may still have it.
+	pio.json.config.default_engine = "json"
 	# DMC 3 needs React 19; Dash 4.5 ships it but still defaults to 18.
 	# TODO(KonradDanielewski): drop this private-API pin, see https://github.com/DeepEcoHab/DeepEcoHab/issues/88
 	_dash_renderer._set_react_version("19.2.4")
