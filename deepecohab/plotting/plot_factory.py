@@ -293,7 +293,12 @@ def _event_lanes(figure: Figure, runs: pl.DataFrame, xrefs: list[str], offset: f
 				[
 					name,
 					*(
-						[f"{row['start']:%Y-%m-%d %H:%M} - {row['end']:%Y-%m-%d %H:%M}"]
+						[
+							" - ".join(
+								f"{moment:%Y-%m-%d %H:%M}"
+								for moment in dict.fromkeys((row["start"], row["end"]))
+							)
+						]
 						if "start" in row
 						else []
 					),
@@ -379,7 +384,7 @@ def _event_spans(
 			marks = [
 				{"type": "line", "x0": x, "x1": x, "line": {"width": 1.5, "dash": "dot"}}
 				for run in _event_union(spans).iter_rows(named=True)
-				for x in (run["x0"], run["x1"])
+				for x in dict.fromkeys((run["x0"], run["x1"]))
 			]
 			layer = "above"
 		else:
@@ -389,7 +394,8 @@ def _event_spans(
 					"x0": run["x0"],
 					"x1": run["x1"],
 					"fillcolor": EVENT_TINT,
-					"line": {"width": 0},
+					# A point in time has no width to fill, so its outline marks it.
+					"line": {"width": 1.5 if run["x0"] == run["x1"] else 0},
 				}
 				for run in runs.iter_rows(named=True)
 			]

@@ -280,6 +280,7 @@ def test_project_table_aggregates_every_recording(project):
 	assert {*declared, "Any event"} <= set(table.columns)
 	assert set(table["Any event"].unique()) <= {
 		"During",
+		"During, not applied",
 		"Same hours, other days",
 		"Other hours",
 	}

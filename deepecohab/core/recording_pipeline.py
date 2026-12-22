@@ -190,33 +190,46 @@ def build_event_bouts(recording: Recording, params: AnalysisParams) -> pl.LazyFr
 
 	A bout gets one row for each hourly cell of the time grid it overlaps, so the table
 	joins onto any analysis table by the calendar columns, and a plot finds the bins a
-	bout covers with a filter. A bout ending on the hour does not reach into the next.
+	bout covers with a filter. A bout ending on the hour does not reach into the next, and
+	a point in time takes the one cell it falls in.
 
 	Returns:
 		One row per bout, position and calendar cell, with the bout's ``event``,
-		``position`` (null for the whole habitat), ``start`` and ``end``. Empty when the
-		recording declares no events.
+		``position`` (null for the whole habitat), ``animals`` (null for all of them),
+		``start`` and ``end``, which are equal for a point. Empty when the recording
+		declares no events.
 	"""
 	bouts = pl.LazyFrame(
 		[
-			{"event": event.name, "position": bout.position, "start": bout.start, "end": bout.end}
+			{
+				"event": event.name,
+				"position": bout.position,
+				"animals": bout.animals,
+				"start": bout.start,
+				"end": bout.end or bout.start,
+			}
 			for event in recording.events
 			for bout in event.bouts
 		],
 		schema={
-			"event": pl.Enum([event.name for event in recording.events]),
+			"event": pl.Enum(recording.event_names),
 			"position": pl.List(pl.String),
+			"animals": pl.List(pl.Enum(recording.cohort.animal_tags)),
 			"start": pl.Datetime("us", time_zone=recording.timeline.recording_timezone.key),
 			"end": pl.Datetime("us", time_zone=recording.timeline.recording_timezone.key),
 		},
 	)
 
 	return (
-		bouts.explode("position", empty_as_null=True)
+		# Two bouts can differ in their animals alone, so each keeps a number of its own.
+		bouts.with_row_index("bout")
+		.explode("position", empty_as_null=True)
 		.with_columns(
 			pl.datetime_ranges(
 				pl.col("start").dt.truncate("1m"),
-				(pl.col("end") - pl.duration(microseconds=1)).dt.truncate("1m"),
+				pl.max_horizontal("start", pl.col("end") - pl.duration(microseconds=1)).dt.truncate(
+					"1m"
+				),
 				interval="1m",
 			).alias("minute")
 		)
@@ -227,50 +240,69 @@ def build_event_bouts(recording: Recording, params: AnalysisParams) -> pl.LazyFr
 			grids.get_hour(recording, "minute"),
 		)
 		.drop("minute")
-		.unique()
+		.unique(["bout", "position", "phase", "day", "hour"])
 		.pipe(grids.assign_phase_count, recording)
-		.select("event", "position", "start", "end", *CALENDAR_COLUMNS)
-		.sort("start", "event", "position", "day", "hour", "phase_count", nulls_last=False)
+		.sort("start", "event", "position", "bout", "day", "hour", "phase_count", nulls_last=False)
+		.select("event", "position", "animals", "start", "end", *CALENDAR_COLUMNS)
 	)
 
 
 def event_status(recording: Recording, event_names: Sequence[str]) -> pl.LazyFrame:
-	"""Per ``(day, hour)`` status of ``event_names``, for one recording's calendar.
+	"""Per ``(animal_id, day, hour)`` status of ``event_names``, for one recording's calendar.
 
 	Not a registered step: ``Project.generate_project_table`` calls this directly, once
 	it knows the union of event names declared anywhere in the project, so every
 	recording's frame carries the same event columns before the vertical concat.
 
 	A bout marks every calendar hour it touches, matching ``event_bouts``. A cell a
-	bout itself covers reads ``"During"``; one sharing the bout's hour-of-day on a
+	bout itself covers reads ``"During"`` for the animals the bout was applied to and
+	``"During, not applied"`` for the rest of the cohort - animals the event ran around
+	rather than on; one sharing the bout's hour-of-day on a
 	different day reads ``"Same hours, other days"``; anything else this recording
 	declares the event on reads ``"Other hours"``. A name this recording does not
 	declare - including ``"Any event"`` when it declares nothing at all - is null
 	throughout: the recording is left out of the event, not counted as outside it.
 
 	Args:
-		recording: the recording whose calendar and ``event_bouts`` this reads.
+		recording: the recording whose calendar, cohort and events this reads.
 		event_names: columns to produce; ``"Any event"`` matches every declared event.
 
 	Returns:
-		``day``, ``hour`` and one ``String`` column per name in ``event_names``.
+		``animal_id``, ``day``, ``hour`` and one ``String`` column per name in ``event_names``.
 	"""
+	tags = recording.cohort.animal_tags
+	every_tag = pl.lit(tags, dtype=pl.List(pl.Enum(tags)))
+	animals = pl.LazyFrame({"animal_id": tags}, schema={"animal_id": pl.Enum(tags)})
 	grid = grids.build_time_grid(recording).select("day", "hour").unique()
-	declared = {event.name for event in recording.events}
-	bouts = recording.load_results("event_bouts") if declared else None
+	grid = animals.join(grid, how="cross")
+	declared = set(recording.event_names)
+	# Built afresh, as the grid is: a stored table may predate the ``animals`` column.
+	bouts = build_event_bouts(recording, AnalysisParams()) if declared else None
 
 	def status_column(name: str, name_bouts: pl.LazyFrame) -> pl.LazyFrame:
+		applied = (
+			name_bouts.select(
+				pl.col("animals").fill_null(every_tag).alias("animal_id"), "day", "hour"
+			)
+			.explode("animal_id")
+			.unique()
+			.with_columns(_applied=pl.lit(True))
+		)
 		during = name_bouts.select("day", "hour").unique().with_columns(_during=pl.lit(True))
 		same_hour = name_bouts.select("hour").unique().with_columns(_same_hour=pl.lit(True))
 
 		return (
-			grid.join(during, on=["day", "hour"], how="left")
+			grid.join(applied, on=["animal_id", "day", "hour"], how="left")
+			.join(during, on=["day", "hour"], how="left")
 			.join(same_hour, on="hour", how="left")
 			.select(
+				"animal_id",
 				"day",
 				"hour",
-				pl.when(pl.col("_during").is_not_null())
+				pl.when(pl.col("_applied").is_not_null())
 				.then(pl.lit("During"))
+				.when(pl.col("_during").is_not_null())
+				.then(pl.lit("During, not applied"))
 				.when(pl.col("_same_hour").is_not_null())
 				.then(pl.lit("Same hours, other days"))
 				.otherwise(pl.lit("Other hours"))
@@ -285,7 +317,9 @@ def event_status(recording: Recording, event_names: Sequence[str]) -> pl.LazyFra
 			continue
 
 		name_bouts = bouts if name == "Any event" else bouts.filter(pl.col("event") == name)
-		result = result.join(status_column(name, name_bouts), on=["day", "hour"], how="left")
+		result = result.join(
+			status_column(name, name_bouts), on=["animal_id", "day", "hour"], how="left"
+		)
 
 	return result
 
