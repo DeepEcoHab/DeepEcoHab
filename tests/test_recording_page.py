@@ -371,7 +371,6 @@ def test_silences_get_a_lane_per_animal_under_the_gaps():
 			"animal_id": animal,
 			"start": onset,
 			"end": offset,
-			"duration": offset - onset,
 			"reads": 0,
 			"to_end": False,
 		}
@@ -381,6 +380,9 @@ def test_silences_get_a_lane_per_animal_under_the_gaps():
 
 	# A label and a track per lane, the day axis last.
 	assert len(strip.children) == 2 * (2 + 1)
-	assert [bar.children for bar in strip.children[1].children] == ["14 h", "15 h"]
-	assert [bar.children for bar in strip.children[3].children] == ["40 h"]
+	lengths = [
+		[bar.title.split("\n")[1].split("(")[1] for bar in strip.children[lane].children]
+		for lane in (1, 3)
+	]
+	assert lengths == [["14h)", "15h)"], ["40h)"]]
 	assert recording._interruption_strip(line, [], []) is None

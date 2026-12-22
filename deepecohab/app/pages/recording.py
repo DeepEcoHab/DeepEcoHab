@@ -750,13 +750,11 @@ def _interruption_strip(
 	zone = line.recording_timezone
 	day_phase, bar, lane, axis = _strip_parts(line)
 
-	def stretch(
-		onset: dt.datetime, offset: dt.datetime, color: str, meaning: str, text: str | None = None
-	) -> html.Span:
+	def stretch(onset: dt.datetime, offset: dt.datetime, color: str, meaning: str) -> html.Span:
 		onset, offset = onset.astimezone(zone), offset.astimezone(zone)
 		ends, length = _closing(onset, offset, round)
 		title = f"{day_phase(onset)}\n{_moment(onset)} → {ends} ({length})\n{meaning}"
-		return bar(onset, offset, color, title, text)
+		return bar(onset, offset, color, title)
 
 	lanes = []
 	if gaps:
@@ -769,7 +767,6 @@ def _interruption_strip(
 		meaning = "Never read again." if row["to_end"] else "Then read again."
 		if row["reads"]:
 			meaning = f"{row['reads']} stray reads in between. {meaning}"
-		hours = row["duration"] / dt.timedelta(hours=1)
 		by_animal.setdefault(row["animal_id"], []).append(
 			stretch(
 				row["start"],
@@ -777,7 +774,6 @@ def _interruption_strip(
 				"var(--warn)",
 				f"{meaning}\nIt may be gone, or only its transponder: rates per partner still "
 				"count it.",
-				f"{hours:.0f} h",
 			)
 		)
 	for animal, bars in by_animal.items():
@@ -808,11 +804,8 @@ def _strip_parts(line: Timeline) -> tuple:
 	def at(moment: dt.datetime) -> float:
 		return 100 * ((moment.astimezone(dt.UTC) - origin) / length)
 
-	def bar(
-		onset: dt.datetime, offset: dt.datetime, color: str, title: str, text: str | None = None
-	) -> html.Span:
+	def bar(onset: dt.datetime, offset: dt.datetime, color: str, title: str) -> html.Span:
 		return html.Span(
-			text,
 			className="deh-ev-bar",
 			style={
 				"left": f"max(3px, {at(onset):.3f}%)",
