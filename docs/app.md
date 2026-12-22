@@ -165,7 +165,8 @@ What each metric's rate means is listed under [Feature table](data.md#feature-ta
 - **Position type** compares positions across recordings whose layouts name cages
   differently.
 - Each declared event is a field reading **During**, **Same hours, other days** or **Other
-  hours**; recordings that do not declare the event are left out.
+  hours**; recordings that do not declare the event are left out. When a bout names the animals
+  it was applied to, the rest of the cohort reads **During, not applied**.
 - Click an ordered field on a shelf to group it into blocks (`3`, or `1-3, 4-6`), or to round
   age to days, weeks or months.
 - **Detail** splits the data without drawing the split; box, violin and strip plots fill it

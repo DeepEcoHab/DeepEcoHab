@@ -160,7 +160,7 @@ def _recording_summary(recording: Recording, steps: int) -> dict:
 			*dict.fromkeys(getattr(animal, field) for animal in animals)
 			for field in ("mouse_line", "genotype", "sex")
 		],
-		"events": len(recording.events),
+		"events": len(recording.event_names),
 	}
 
 
@@ -237,7 +237,7 @@ def recording_summary(location: str, name: str) -> dict:
 		"n_mice": recording.cohort.n_mice,
 		"cages": len(recording.layout.cages),
 		"tunnels": len(recording.layout.tunnels),
-		"events": [event.name for event in recording.events],
+		"events": recording.event_names,
 		"notes": recording.notes,
 		# Series.mean() is typed as a broad scalar union; "share" is a plain float column.
 		"unknown": float(summaries.unknown_time(context)["share"].mean())  # ty: ignore[invalid-argument-type]

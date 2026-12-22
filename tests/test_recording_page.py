@@ -258,6 +258,53 @@ def test_events_card_places_each_bout_on_the_recording_clock():
 	assert bar.style["right"] == f"max(3px, {100 - 100 * 39.5 / 72:.3f}%)"
 
 
+def test_events_card_groups_entries_by_name_and_says_who_each_was_applied_to():
+	at = strategies.at
+	events = [
+		Event(
+			name="C21",
+			description="1 mg/kg",
+			bouts=[Bout(start=at(2023, 5, 25, 13), animals=["A", "C"])],
+		),
+		Event(
+			name="swap",
+			description="",
+			bouts=[Bout(start=at(2023, 5, 24, 1), end=at(2023, 5, 24, 2))],
+		),
+		Event(
+			name="C21",
+			description="2 mg/kg",
+			bouts=[Bout(start=at(2023, 5, 24, 13), animals=["B"])],
+		),
+	]
+	declared = strategies.analysis_recording(events=events)
+	names = {animal.tag: animal.subject_name or animal.tag for animal in declared.cohort.animals}
+	header, strip, table, _ = recording._events_card_children(declared)
+
+	head, *bodies = table.children.children
+	assert "3 bouts of 2 events" in str(header)
+	assert head.children.children[-1].children == "Applied to"
+	assert [
+		[[cell.children for cell in row.children] for row in body.children[1:]] for body in bodies
+	] == [
+		[
+			["Day 1 · dark", "24 May 13:00", "—", "Point", "Whole habitat", names["B"]],
+			[
+				"Day 2 · dark",
+				"25 May 13:00",
+				"—",
+				"Point",
+				"Whole habitat",
+				f"{names['A']}, {names['C']}",
+			],
+		],
+		[["Day 1 · light", "24 May 01:00", "02:00", "1h", "Whole habitat", "All animals"]],
+	]
+	assert "1 mg/kg · 2 mg/kg" in str(bodies[0])
+	# One lane per name: a label and a track each, then the axis.
+	assert len(strip.children) == 2 * 2 + 2
+
+
 def test_a_plot_that_fails_to_build_shows_a_message_instead_of_a_blank_card(monkeypatch):
 	def boom(*_args, **_kwargs):
 		raise RuntimeError("bad data")

@@ -19,6 +19,7 @@ from flask import Flask
 
 from deepecohab.app import downloads, services
 from deepecohab.core.data_model import Project, Recording
+from deepecohab.core.transforms import csv_ready
 from deepecohab.plotting import PlotRegistry
 
 ROUTE = [1, 2, 3, 2]
@@ -128,6 +129,13 @@ def test_recording_tables_zip_as_csv_converts_durations_to_seconds(client):
 	assert "time_under" in header
 	# a duration column in seconds is a plain float, not a microsecond integer or struct
 	assert "." in text.splitlines()[1].split(",")[header.split(",").index("time_under")]
+
+
+def test_csv_ready_joins_lists_and_keeps_their_nulls():
+	"""``event_bouts`` lists the animals of a bout, null standing for all of them."""
+	animals = pl.Series("animals", [["A", "B"], None], dtype=pl.List(pl.Enum(["A", "B"])))
+
+	assert csv_ready(pl.DataFrame([animals]))["animals"].to_list() == ["A, B", None]
 
 
 def test_recording_cohort_csv_lists_every_animal(client):

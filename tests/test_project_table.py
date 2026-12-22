@@ -245,6 +245,33 @@ def test_event_columns_are_added_and_null_for_recordings_that_declare_nothing(tm
 	assert silent["Any event"].null_count() == silent.height
 
 
+def test_event_columns_tell_the_animals_an_event_was_applied_to_from_the_rest(tmp_path):
+	"""The status joins on the animal too, and adds no rows to the table."""
+	recording = make_recording("half", ["A", "B"], "WT", "2023-05-26 00:00:00")
+	project = Project.create(
+		project_name="half", experimenter="tester", location=tmp_path / "project"
+	)
+	project.add_recording(*write_recording(tmp_path / "plain", recording, 36))
+	project.run_analysis()
+	rows = project.generate_project_table().select(pl.len()).collect().item()
+
+	injection = Bout(start=dt.datetime(2023, 5, 24, 5, tzinfo=dt.UTC), animals=["A"])
+	recording.events = [Event(name="C21", description="", bouts=[injection])]
+	with pytest.warns(UserWarning, match="Replaced"):
+		project.add_recording(
+			*write_recording(tmp_path / "injected", recording, 36), overwrite=True
+		)
+	project.run_analysis()
+	table = project.generate_project_table().collect()
+	hour = table.filter(pl.col("day") == 1, pl.col("hour") == 5)
+
+	assert table.height == rows
+	assert set(hour.select("animal_id", "C21").rows()) == {
+		("A", "During"),
+		("B", "During, not applied"),
+	}
+
+
 def test_names_selects_a_subset(project):
 	table = project.generate_project_table(names=["wt_cohort"]).collect()
 	assert set(table["recording"].unique()) == {"wt_cohort"}

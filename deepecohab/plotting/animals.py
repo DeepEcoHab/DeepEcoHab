@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import polars as pl
@@ -89,24 +90,31 @@ def available_attributes(context: PlotContext) -> list[str]:
 	return ["animal_id", *varying]
 
 
+def subject_labels(subjects: Mapping[str, str | None]) -> dict[str, str]:
+	"""What to call each tag by its subject name, from tag to name.
+
+	A name two animals share gets the tag appended, so they stay apart; an animal without
+	one goes by its tag.
+	"""
+	names = list(subjects.values())
+	return {
+		tag: tag if name is None else name if names.count(name) == 1 else f"{name} ({tag})"
+		for tag, name in subjects.items()
+	}
+
+
 def animal_labels(context: PlotContext, label_by: LabelBy) -> list[str]:
 	"""What each cohort tag is called on an axis, node or legend, in ``animal_ids`` order.
 
-	A subject name two animals share gets its tag appended, since a repeated axis label
-	would merge their rows.
+	Subject names follow :func:`subject_labels`: a repeated axis label would merge two rows.
 	"""
 	if label_by == "animal_id":
 		return list(context.animal_ids)
 
-	subject = dict(
-		context.animals.select(pl.col("animal_id").cast(pl.String), "subject_name").iter_rows()
-	)
-	names = [subject[tag] for tag in context.animal_ids]
+	subjects = context.animals.select(pl.col("animal_id").cast(pl.String), "subject_name")
+	labels = subject_labels(dict(subjects.iter_rows()))
 
-	return [
-		name if names.count(name) == 1 else f"{name} ({tag})"
-		for tag, name in zip(context.animal_ids, names, strict=True)
-	]
+	return [labels[tag] for tag in context.animal_ids]
 
 
 def resolve_colors(

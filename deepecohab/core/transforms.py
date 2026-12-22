@@ -9,14 +9,16 @@ from deepecohab.core.data_model import Boundary, Layout, Recording
 
 
 def csv_ready(frame: pl.DataFrame) -> pl.DataFrame:
-	"""``frame`` with every Duration column in seconds and every Enum/Categorical as a string.
+	"""``frame`` with durations in seconds, categories as strings and lists joined by commas.
 
-	CSV has neither type, so a plain ``write_csv`` would otherwise dump raw microsecond
-	integers for a duration and silently drop a category's declared order.
+	CSV has none of these types, so a plain ``write_csv`` would otherwise dump raw
+	microsecond integers for a duration, silently drop a category's declared order, and
+	fail on a list.
 	"""
 	return frame.with_columns(
 		cs.duration().dt.total_microseconds() / 1_000_000,
 		(cs.enum() | cs.categorical()).cast(pl.String),
+		cs.list().cast(pl.List(pl.String)).list.join(", "),
 	)
 
 

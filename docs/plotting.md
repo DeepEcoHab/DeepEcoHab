@@ -418,7 +418,7 @@ tables have not been built. `deh.available_attributes(context)` lists the cohort
 `color_by` accepts. An animal keeps its colour on every plot.
 
 Plots with a time axis mark the recording's [events](data.md#metadata): one lane per
-event above the plot, and a grey wash over the hours it ran.
+event name above the plot, and a grey wash over the hours it ran, or a line at a point in time.
 
 ## Themes and saving
 

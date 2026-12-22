@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from deepecohab.core import grids
 from deepecohab.core.data_model import CALENDAR_COLUMNS, AnalysisParams, Bout, Event, Recording
-from deepecohab.core.recording_pipeline import build_event_bouts
+from deepecohab.core.recording_pipeline import build_event_bouts, event_status
 
 # Recording windows for the property test; the last two cross the EU DST transitions.
 WINDOWS = [
@@ -37,6 +37,12 @@ def event(name: str, *bouts: Bout) -> Event:
 
 def cells(recording: Recording) -> pl.DataFrame:
 	return build_event_bouts(recording, AnalysisParams()).collect()
+
+
+def statuses(recording: Recording, name: str, day: int, hour: int) -> dict[str, str]:
+	"""Each animal's ``event_status`` in one hour."""
+	frame = event_status(recording, [name]).filter(pl.col("day") == day, pl.col("hour") == hour)
+	return dict(frame.select(pl.col("animal_id").cast(pl.String), name).collect().iter_rows())
 
 
 # --- the model ---------------------------------------------------------------
@@ -89,6 +95,72 @@ def test_bouts_of_one_event_may_not_overlap():
 		)
 
 
+@pytest.mark.parametrize(
+	("first", "second"),
+	[
+		pytest.param({"end": at(1, 14)}, {"end": at(1, 14)}, id="same bout"),
+		pytest.param({}, {}, id="same point"),
+		pytest.param({"end": at(1, 14)}, {}, id="point at the start of a bout"),
+		pytest.param({"end": at(1, 14)}, {"start": at(1, 13, 30)}, id="point within a bout"),
+		pytest.param({"animals": ["A", "B"]}, {"animals": ["B", "C"]}, id="one shared animal"),
+		pytest.param({"animals": ["A"]}, {}, id="one names no animals"),
+		pytest.param(
+			{"animals": ["A"], "position": ["cage_1"]},
+			{"animals": ["A"], "position": ["cage_1", "cage_2"]},
+			id="shared animal and cage",
+		),
+	],
+)
+def test_an_event_may_not_reach_an_animal_twice_at_once(first, second):
+	"""Whether typed into one entry or into two that share its name."""
+	bouts = [Bout(**{"start": at(1, 13)} | fields) for fields in (first, second)]
+
+	with pytest.raises(ValidationError, match="overlap"):
+		event("C21", *bouts)
+	with pytest.raises(ValidationError, match="overlap"):
+		strategies.analysis_recording(events=[event("C21", bout) for bout in bouts])
+
+
+@pytest.mark.parametrize(
+	("first", "second"),
+	[
+		pytest.param({"animals": ["A"]}, {"animals": ["B", "C"]}, id="other animals"),
+		pytest.param(
+			{"end": at(1, 14), "position": ["cage_1"]},
+			{"end": at(1, 14), "position": ["cage_2"]},
+			id="other cages",
+		),
+		pytest.param({"end": at(1, 14)}, {"start": at(1, 14)}, id="point where a bout ends"),
+	],
+)
+def test_one_event_may_run_at_once_for_different_animals_or_cages(first, second):
+	bouts = [Bout(**{"start": at(1, 13)} | fields) for fields in (first, second)]
+
+	assert event("C21", *bouts).bouts == bouts
+	strategies.analysis_recording(events=[event("C21", bout) for bout in bouts])
+
+
+def test_an_overlap_is_found_past_a_bout_in_between():
+	"""The long bout reaches the last one, though the bout between them reaches neither."""
+	with pytest.raises(ValidationError, match="overlap"):
+		event(
+			"x",
+			Bout(start=at(1, 1), end=at(1, 9), animals=["A"]),
+			Bout(start=at(1, 2), end=at(1, 3), animals=["B"]),
+			Bout(start=at(1, 5), end=at(1, 6), animals=["A"]),
+		)
+
+
+def test_a_bout_names_each_animal_once():
+	with pytest.raises(ValidationError, match="more than once"):
+		Bout(start=at(1, 13), animals=["A", "A"])
+
+
+def test_a_bout_needs_an_animal_if_it_names_any():
+	with pytest.raises(ValidationError):
+		Bout(start=at(1, 13), animals=[])
+
+
 def test_bouts_of_one_event_may_abut():
 	"""Bouts are half-open, so one may start the instant the previous one ends."""
 	event("social", Bout(start=at(1, 13), end=at(1, 14)), Bout(start=at(1, 14), end=at(1, 15)))
@@ -98,18 +170,18 @@ def test_bouts_of_one_event_may_abut():
 	("events", "match"),
 	[
 		pytest.param(
-			[
-				event("x", Bout(start=at(1, 1), end=at(1, 2))),
-				event("x", Bout(start=at(1, 3), end=at(1, 4))),
-			],
-			"unique",
-			id="duplicate name",
+			[event("x", Bout(start=at(1, 1), animals=["A", "nobody"]))],
+			r"names animals \['nobody'\]",
+			id="unknown animal",
 		),
 		pytest.param(
 			[event("x", Bout(start=at(0, 23), end=at(1, 1)))], "outside", id="before the window"
 		),
 		pytest.param(
 			[event("x", Bout(start=at(3, 22), end=at(4, 1)))], "outside", id="after the window"
+		),
+		pytest.param(
+			[event("x", Bout(start=at(4, 0)))], "outside", id="point where the window ends"
 		),
 		pytest.param(
 			[event("x", Bout(start=at(1, 1), end=at(1, 2), position=["cage_9"]))],
@@ -139,7 +211,11 @@ def test_config_without_events_still_loads():
 
 def test_events_survive_a_config_round_trip():
 	recording = strategies.analysis_recording(
-		events=[event("social", Bout(start=at(1, 13), end=at(1, 14), position=["cage_1"]))]
+		events=[
+			event("social", Bout(start=at(1, 13), end=at(1, 14), position=["cage_1"])),
+			event("C21", Bout(start=at(1, 13), animals=["A"])),
+			event("C21", Bout(start=at(2, 13), animals=["B", "C"])),
+		]
 	)
 	restored = Recording.model_validate(
 		{**recording.model_dump(mode="json"), "data": recording.data}
@@ -165,6 +241,76 @@ def test_short_bout_takes_one_cell_and_keeps_its_bounds():
 	)
 
 
+@pytest.mark.parametrize(
+	("start", "cell"),
+	[
+		pytest.param(at(1, 13), ("dark_phase", 1, 2, 13), id="on the hour"),
+		pytest.param(at(1, 13, 59, 59), ("dark_phase", 1, 2, 13), id="end of the hour"),
+		pytest.param(at(1, 12), ("dark_phase", 1, 2, 12), id="at the phase change"),
+		pytest.param(at(1, 0), ("light_phase", 1, 1, 0), id="start of the window"),
+		pytest.param(at(3, 23, 59, 59), ("dark_phase", 3, 6, 23), id="end of the window"),
+	],
+)
+def test_a_point_takes_the_one_cell_it_falls_in(start, cell):
+	frame = cells(strategies.analysis_recording(events=[event("C21", Bout(start=start))]))
+
+	assert frame.select(CALENDAR_COLUMNS).rows() == [cell]
+	assert frame.select("start", "end").rows() == [(start, start)]
+
+
+def test_entries_sharing_a_name_equal_one_entry_with_all_their_bouts():
+	bouts = [Bout(start=at(2, 13), animals=["A"]), Bout(start=at(1, 13), end=at(1, 15))]
+	other = event("stimulus", Bout(start=at(1, 1), end=at(1, 2)))
+	apart = strategies.analysis_recording(
+		events=[event("C21", bouts[0]), other, event("C21", bouts[1])]
+	)
+	merged = strategies.analysis_recording(events=[event("C21", *bouts), other])
+
+	assert apart.event_names == merged.event_names == ["C21", "stimulus"]
+	assert apart.bouts_of("C21") == merged.bouts_of("C21") == bouts[::-1]
+	assert cells(apart).equals(cells(merged))
+
+
+def test_bouts_differing_in_their_animals_alone_keep_a_row_each():
+	recording = strategies.analysis_recording(
+		events=[
+			event("C21", Bout(start=at(1, 13), animals=["A"])),
+			event("C21", Bout(start=at(1, 13), animals=["B", "C"])),
+		]
+	)
+
+	assert cells(recording)["animals"].to_list() == [["A"], ["B", "C"]]
+
+
+# --- the project table's status columns --------------------------------------
+def test_status_follows_each_animal_through_a_crossover():
+	"""A gets C21 and then saline, B the reverse, C neither."""
+	recording = strategies.analysis_recording(
+		events=[
+			event("C21", Bout(start=at(1, 13), animals=["A"])),
+			event("saline", Bout(start=at(1, 13), animals=["B"])),
+			event("C21", Bout(start=at(2, 13), animals=["B"])),
+			event("saline", Bout(start=at(2, 13), animals=["A"])),
+		]
+	)
+	on, around = "During", "During, not applied"
+
+	assert statuses(recording, "C21", 1, 13) == {"A": on, "B": around, "C": around}
+	assert statuses(recording, "C21", 2, 13) == {"A": around, "B": on, "C": around}
+	assert statuses(recording, "saline", 1, 13) == {"A": around, "B": on, "C": around}
+	# Having either event applied to it outweighs being left out of the other.
+	assert statuses(recording, "Any event", 1, 13) == {"A": on, "B": on, "C": around}
+	assert set(statuses(recording, "C21", 3, 13).values()) == {"Same hours, other days"}
+	assert set(statuses(recording, "C21", 1, 14).values()) == {"Other hours"}
+
+
+def test_a_bout_without_animals_applies_to_all():
+	recording = strategies.analysis_recording(events=[event("C21", Bout(start=at(1, 13)))])
+
+	assert statuses(recording, "C21", 1, 13) == dict.fromkeys("ABC", "During")
+
+
+# --- the event_bouts table, continued ----------------------------------------
 def test_bout_in_several_positions_gets_a_row_each():
 	recording = strategies.analysis_recording(
 		events=[event("x", Bout(start=at(1, 13, 30), end=at(1, 14), position=["cage_1", "cage_3"]))]
@@ -260,7 +406,7 @@ def test_no_events_give_an_empty_table_with_its_schema():
 	frame = cells(strategies.analysis_recording())
 
 	assert frame.is_empty()
-	assert frame.columns == ["event", "position", "start", "end", *CALENDAR_COLUMNS]
+	assert frame.columns == ["event", "position", "animals", "start", "end", *CALENDAR_COLUMNS]
 
 
 @settings(max_examples=60, deadline=None)

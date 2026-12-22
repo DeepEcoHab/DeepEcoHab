@@ -41,7 +41,7 @@ from deepecohab.plotting import (
 	summaries,
 	theme as plot_theme,
 )
-from deepecohab.plotting.animals import resolve_colors
+from deepecohab.plotting.animals import resolve_colors, subject_labels
 from deepecohab.plotting.plot_catalog import PHASES
 from deepecohab.plotting.plot_factory import FACETS_PER_LINE
 from deepecohab.plotting.prepare import READ_KINDS
@@ -798,26 +798,38 @@ def _events_card_children(recording: Recording) -> list:
 	"""Every bout on one strip across the recording, then each event's bouts in full.
 
 	Drawn from the config alone, as the habitat map is, so it renders before analysis. An
-	event's colour is its place among the recording's events, the rule ``_event_lanes``
-	colours lanes by, so a bar here matches its lane on every plot.
+	event's colour is its place among the recording's event names, the rule ``_event_lanes``
+	colours lanes by, so a bar here matches its lane on every plot. Which animals an event
+	was applied to is a column of its own, shown once any bout names them.
 	"""
 	zone = recording.timeline.recording_timezone
 	place, day_phase, band, axis = _strip_scale(recording.timeline)
 
+	labels = subject_labels(
+		{animal.tag: animal.subject_name for animal in recording.cohort.animals}
+	)
+	named_animals = any(bout.animals for event in recording.events for bout in event.bouts)
+
 	lanes, groups = [], []
-	for index, event in enumerate(recording.events):
+	for index, name in enumerate(recording.event_names):
 		color = EVENT_LOOKS[index % len(EVENT_LOOKS)]
+		descriptions = dict.fromkeys(e.description for e in recording.events if e.name == name)
 		bars, rows = [], []
-		for bout in sorted(event.bouts, key=lambda bout: bout.start):
-			onset, offset = bout.start.astimezone(zone), bout.end.astimezone(zone)
+		for bout in recording.bouts_of(name):
+			onset, offset = bout.start.astimezone(zone), (bout.end or bout.start).astimezone(zone)
 			when = day_phase(onset)
-			duration = _span(offset.astimezone(dt.UTC) - onset.astimezone(dt.UTC))
 			where = ", ".join(map(_human, bout.position)) if bout.position else "Whole habitat"
-			ends = (
-				f"{offset:%H:%M}"
-				if offset.date() == onset.date()
-				else f"{offset.day} {offset:%b %H:%M}"
-			)
+			who = ", ".join(labels[tag] for tag in bout.animals) if bout.animals else "All animals"
+			if bout.end is None:
+				ends, duration, ran = "—", "Point", f"{onset.day} {onset:%b %H:%M}"
+			else:
+				duration = _span(offset.astimezone(dt.UTC) - onset.astimezone(dt.UTC))
+				ends = (
+					f"{offset:%H:%M}"
+					if offset.date() == onset.date()
+					else f"{offset.day} {offset:%b %H:%M}"
+				)
+				ran = f"{onset.day} {onset:%b %H:%M} → {ends} ({duration})"
 			bars.append(
 				html.Span(
 					className="deh-ev-bar",
@@ -825,9 +837,8 @@ def _events_card_children(recording: Recording) -> list:
 						**place(onset, offset),
 						"background": color,
 					},
-					title=(
-						f"{event.name} · {when}\n{onset.day} {onset:%b %H:%M} → {ends} "
-						f"({duration})\n{where}"
+					title="\n".join(
+						[f"{name} · {when}", ran, where, *([who] if named_animals else [])]
 					),
 				)
 			)
@@ -841,10 +852,13 @@ def _events_card_children(recording: Recording) -> list:
 						),
 						html.Td(
 							ends,
-							title=f"{offset:%a} {offset.day} {offset:%b %Y, %H:%M:%S} ({zone})",
+							title=f"{offset:%a} {offset.day} {offset:%b %Y, %H:%M:%S} ({zone})"
+							if bout.end
+							else None,
 						),
 						html.Td(duration, className="num"),
 						html.Td(where),
+						*([html.Td(who)] if named_animals else []),
 					]
 				)
 			)
@@ -853,10 +867,10 @@ def _events_card_children(recording: Recording) -> list:
 			html.Span(
 				[
 					html.Span(className="deh-dot", style={"background": color}),
-					html.Span(event.name, className="deh-ev-name"),
+					html.Span(name, className="deh-ev-name"),
 				],
 				className="deh-ev-label",
-				title=event.name,
+				title=name,
 			),
 			html.Div(bars, className="deh-ev-track", style={"background": band(False)}),
 		]
@@ -868,14 +882,16 @@ def _events_card_children(recording: Recording) -> list:
 							html.Div(
 								[
 									html.Span(className="deh-dot", style={"background": color}),
-									html.B(event.name),
-									html.Span(event.description, className="deh-sub"),
+									html.B(name),
+									html.Span(
+										" · ".join(filter(None, descriptions)), className="deh-sub"
+									),
 								],
 								className="deh-ev-label",
 								role="button",
 								tabIndex=0,
 							),
-							colSpan=5,
+							colSpan=6 if named_animals else 5,
 						),
 						className="deh-ev-group",
 					),
@@ -884,7 +900,7 @@ def _events_card_children(recording: Recording) -> list:
 			)
 		)
 
-	count, kinds = sum(len(event.bouts) for event in recording.events), len(recording.events)
+	count, kinds = sum(len(event.bouts) for event in recording.events), len(recording.event_names)
 	tally = f"{count} bout{'s' * (count != 1)} of {kinds} event{'s' * (kinds != 1)}"
 	header = _card_head(
 		"Events",
@@ -906,6 +922,7 @@ def _events_card_children(recording: Recording) -> list:
 						html.Th("Offset"),
 						html.Th("Duration", className="num"),
 						html.Th("Where"),
+						*([html.Th("Applied to")] if named_animals else []),
 					]
 				)
 			),

@@ -10,7 +10,7 @@ import warnings
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from itertools import combinations, pairwise, permutations
+from itertools import combinations, permutations
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Final, Literal, NamedTuple, overload
 from zoneinfo import ZoneInfo
@@ -431,29 +431,64 @@ class Timeline(BaseModel):
 class Bout(BaseModel):
 	"""One stretch of an event, from ``start`` up to but not including ``end``.
 
-	``position`` names the cages or tunnels it was applied in; a bout without one
-	applies to the whole habitat.
+	A bout without an ``end`` is a point in time, such as an injection. ``position`` names
+	the cages or tunnels it was applied in and ``animals`` the tags of the animals it was
+	applied to; a bout without them applies to the whole habitat and to every animal.
 	"""
 
 	model_config = ConfigDict(extra="forbid")
 
 	start: AwareDatetime
-	end: AwareDatetime
+	end: AwareDatetime | None = None
 	position: list[str] | None = Field(default=None, min_length=1)
+	animals: list[str] | None = Field(default=None, min_length=1)
 
 	@model_validator(mode="after")
 	def _check_bout(self) -> Bout:
-		if self.end <= self.start:
-			raise ValueError(f"a bout must end after it starts, got {self.start} to {self.end}")
+		if self.end is not None and self.end <= self.start:
+			raise ValueError(
+				f"a bout must end after it starts, got {self.start} to {self.end}; "
+				f"leave the end out for a point in time"
+			)
+		tags = self.animals or []
+		if duplicates := sorted({tag for tag in tags if tags.count(tag) > 1}):
+			raise ValueError(f"a bout names animals {duplicates} more than once")
 		return self
+
+	def __str__(self) -> str:
+		"""The bout's span, or its instant when it is a point; for error messages."""
+		return f"{self.start} to {self.end}" if self.end else f"{self.start}"
+
+	def overlaps(self, other: Bout) -> bool:
+		"""Whether both bouts reach one animal in one place at one time."""
+		first, second = sorted((self, other), key=lambda bout: bout.start)
+		# Starting together counts on its own, as a point has no length to overlap with.
+		together = second.start == first.start or (
+			first.end is not None and second.start < first.end
+		)
+		return together and all(
+			mine is None or theirs is None or not set(mine).isdisjoint(theirs)
+			for mine, theirs in (
+				(self.position, other.position),
+				(self.animals, other.animals),
+			)
+		)
+
+
+def _check_overlaps(name: str, bouts: Iterable[Bout]) -> None:
+	"""Raise if two bouts of the event ``name`` give it to one animal twice at once."""
+	for earlier, later in combinations(sorted(bouts, key=lambda bout: bout.start), 2):
+		if earlier.overlaps(later):
+			raise ValueError(f"bouts of {name!r} overlap: {earlier} and {later}")
 
 
 class Event(BaseModel):
 	"""Something the experimenter did during the recording, and every bout of it.
 
-	A stimulus presentation, an injection or a cage swap. Different events may overlap -
-	two stimuli presented at once in different cages - but the bouts of one event may
-	not, so an entry typed twice fails rather than counting double.
+	A stimulus presentation, an injection or a cage swap. ``name`` groups: entries sharing
+	one are the same kind of event, as if their bouts were listed together. Different events
+	may overlap - two stimuli presented at once in different cages. Bouts of one name may
+	too, unless they share an animal and a position, so an entry typed twice fails.
 	"""
 
 	model_config = ConfigDict(extra="forbid")
@@ -465,13 +500,7 @@ class Event(BaseModel):
 
 	@model_validator(mode="after")
 	def _check_event(self) -> Event:
-		ordered = sorted(self.bouts, key=lambda bout: bout.start)
-		for earlier, later in pairwise(ordered):
-			if later.start < earlier.end:
-				raise ValueError(
-					f"bouts of {self.name!r} overlap: {earlier.start} to {earlier.end} "
-					f"and {later.start} to {later.end}"
-				)
+		_check_overlaps(self.name, self.bouts)
 		return self
 
 
@@ -701,6 +730,16 @@ class Recording(BaseModel):
 	_root: Path | None = PrivateAttr(default=None)
 
 	@property
+	def event_names(self) -> list[str]:
+		"""The distinct event names, in the order the config first mentions them."""
+		return list(dict.fromkeys(event.name for event in self.events))
+
+	def bouts_of(self, name: str) -> list[Bout]:
+		"""Every bout of the events called ``name``, in chronological order."""
+		bouts = [bout for event in self.events if event.name == name for bout in event.bouts]
+		return sorted(bouts, key=lambda bout: bout.start)
+
+	@property
 	def data_schema(self) -> pl.Schema:
 		"""Required input data schema, in order; columns of `optional_data_schema` may sit among it.
 
@@ -899,19 +938,24 @@ class Recording(BaseModel):
 
 	@model_validator(mode="after")
 	def _check_events(self) -> Recording:
-		names = [event.name for event in self.events]
-		if duplicates := sorted({name for name in names if names.count(name) > 1}):
-			raise ValueError(f"event names must be unique, got duplicates of {duplicates}")
+		for name in self.event_names:
+			_check_overlaps(name, self.bouts_of(name))
 
 		start, end = self.timeline.local_span
 		positions = self.layout.cage_names + self.layout.tunnel_names
 
 		for event in self.events:
 			for bout in event.bouts:
-				if bout.start < start or bout.end > end:
+				# The window is half-open, so a point at its very end is already outside it.
+				if not start <= bout.start < end or (bout.end or bout.start) > end:
 					raise ValueError(
-						f"a bout of {event.name!r}, {bout.start} to {bout.end}, falls outside the "
+						f"a bout of {event.name!r}, {bout}, falls outside the "
 						f"analysed window {start} to {end}"
+					)
+				if unknown := sorted(set(bout.animals or ()) - set(self.cohort.animal_tags)):
+					raise ValueError(
+						f"a bout of {event.name!r} names animals {unknown}, which the cohort "
+						f"does not have; its tags are {self.cohort.animal_tags}"
 					)
 				for position in bout.position or ():
 					if position not in positions:
@@ -1409,8 +1453,9 @@ class Project(BaseModel):
 		or truncated to match.
 
 		The table also gains one column per event name declared anywhere in the
-		project, plus ``"Any event"``: "During" / "Same hours, other days" / "Other
-		hours" for a recording that declares that event, null for one that does not.
+		project, plus ``"Any event"``: "During" / "During, not applied" / "Same hours,
+		other days" / "Other hours" for a recording that declares that event, null for
+		one that does not. "During, not applied" is an animal the bout left out.
 		See :func:`recording_pipeline.event_status`.
 
 		Args:
@@ -1437,7 +1482,9 @@ class Project(BaseModel):
 
 			if event_columns:
 				frame = frame.join(
-					event_status(recording, event_columns), on=["day", "hour"], how="left"
+					event_status(recording, event_columns),
+					on=["animal_id", "day", "hour"],
+					how="left",
 				)
 
 			layout = recording.layout
@@ -1606,10 +1653,9 @@ class Project(BaseModel):
 		"""How many recordings declare each event, "Any event" counting recordings with any."""
 		counts = dict.fromkeys(self.event_names(), 0)
 		for recording in self.recordings:
-			declared = {event.name for event in recording.events}
-			for name in declared:
+			for name in recording.event_names:
 				counts[name] += 1
-			if declared:
+			if recording.events:
 				counts["Any event"] += 1
 		return counts
 
@@ -1619,7 +1665,7 @@ class Project(BaseModel):
 		Args:
 			names: look only at these recordings; ``None`` covers the whole project.
 		"""
-		declared = {event.name for recording in self._select(names) for event in recording.events}
+		declared = {name for recording in self._select(names) for name in recording.event_names}
 		return [*sorted(declared), "Any event"] if declared else []
 
 	def _select(self, names: Iterable[str] | None) -> list[Recording]:

@@ -1095,6 +1095,30 @@ def test_an_events_overlapping_bouts_fuse_into_one_lane_bar():
 	assert [(x0, x1) for y0, x0, x1 in lanes if y0 == social] == [(0.5, 3.5), (5.5, 6.5)]
 
 
+@pytest.mark.parametrize("above", [False, True])
+def test_a_point_event_is_drawn_though_it_has_no_width(above):
+	moment = dt.datetime(2023, 5, 24, 13)
+	spans = pl.DataFrame(
+		{
+			"event": ["C21"],
+			"position": [None],
+			**dict.fromkeys(("x0", "x1", "start", "end"), moment),
+		},
+		schema_overrides={"event": pl.Enum(["C21"]), "position": pl.String},
+	)
+	figure = Figure(data=[], layout={})
+
+	plot_factory._event_spans(figure, spans, above=above)
+	shapes = figure["layout"]["shapes"]
+	(mark,) = [shape for shape in shapes if shape["name"] == "event-span"]
+	(lane,) = [shape for shape in shapes if shape["name"] == "event-lane"]
+
+	assert mark["x0"] == mark["x1"] == lane["x0"] == lane["x1"] == moment
+	assert mark["line"]["width"] > 0
+	assert lane["line"]["width"] > 0
+	assert figure["layout"]["meta"]["dehEventTips"] == ["C21\n2023-05-24 13:00"]
+
+
 def test_datetime_spans_are_written_like_the_trace_they_mark(context):
 	"""Plotly writes a tz-aware trace as naive wall-clock time, so a span must be too.
 

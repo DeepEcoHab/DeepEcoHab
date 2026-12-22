@@ -12,6 +12,7 @@ import strategies
 
 from deepecohab.core import recording_pipeline
 from deepecohab.core.data_model import AnalysisParams
+from deepecohab.plotting.animals import subject_labels
 
 RECORDING = strategies.analysis_recording(animal_ids=["A", "B", "C"], start="2023-05-24 00:00:00")
 
@@ -62,6 +63,17 @@ def test_join_key_matches_the_analysis_tables():
 	joined = padded.join(animals, on="animal_id", how="left")
 	assert joined.height == padded.height
 	assert joined["genotype"].null_count() == 0
+
+
+def test_subject_labels_keep_every_animal_apart():
+	"""A shared name takes its tag along, and an animal without a name goes by its tag."""
+	assert subject_labels({"A": "m1", "B": "m2", "C": "m2", "D": None, "E": None}) == {
+		"A": "m1",
+		"B": "m2 (B)",
+		"C": "m2 (C)",
+		"D": "D",
+		"E": "E",
+	}
 
 
 def test_age_is_whole_days_at_recording_start():
