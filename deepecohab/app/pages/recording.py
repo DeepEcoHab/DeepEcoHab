@@ -41,7 +41,7 @@ from deepecohab.plotting import (
 	summaries,
 	theme as plot_theme,
 )
-from deepecohab.plotting.animals import resolve_colors
+from deepecohab.plotting.animals import resolve_colors, subject_labels
 from deepecohab.plotting.plot_catalog import PHASES
 from deepecohab.plotting.plot_factory import FACETS_PER_LINE
 from deepecohab.plotting.prepare import READ_KINDS
@@ -805,7 +805,9 @@ def _events_card_children(recording: Recording) -> list:
 	zone = recording.timeline.recording_timezone
 	place, day_phase, band, axis = _strip_scale(recording.timeline)
 
-	labels = {animal.tag: animal.subject_name or animal.tag for animal in recording.cohort.animals}
+	labels = subject_labels(
+		{animal.tag: animal.subject_name for animal in recording.cohort.animals}
+	)
 	named_animals = any(bout.animals for event in recording.events for bout in event.bouts)
 
 	lanes, groups = [], []

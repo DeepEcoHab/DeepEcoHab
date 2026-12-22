@@ -272,9 +272,8 @@ def event_status(recording: Recording, event_names: Sequence[str]) -> pl.LazyFra
 	"""
 	tags = recording.cohort.animal_tags
 	every_tag = pl.lit(tags, dtype=pl.List(pl.Enum(tags)))
-	animals = pl.LazyFrame({"animal_id": tags}, schema={"animal_id": pl.Enum(tags)})
-	grid = grids.build_time_grid(recording).select("day", "hour").unique()
-	grid = animals.join(grid, how="cross")
+	hours = grids.build_time_grid(recording).select("day", "hour").unique()
+	grid = grids.build_animal_grid(recording, "animal_id").join(hours, how="cross")
 	declared = set(recording.event_names)
 	# Built afresh, as the grid is: a stored table may predate the ``animals`` column.
 	bouts = build_event_bouts(recording, AnalysisParams()) if declared else None

@@ -1653,10 +1653,9 @@ class Project(BaseModel):
 		"""How many recordings declare each event, "Any event" counting recordings with any."""
 		counts = dict.fromkeys(self.event_names(), 0)
 		for recording in self.recordings:
-			declared = {event.name for event in recording.events}
-			for name in declared:
+			for name in recording.event_names:
 				counts[name] += 1
-			if declared:
+			if recording.events:
 				counts["Any event"] += 1
 		return counts
 
@@ -1666,7 +1665,7 @@ class Project(BaseModel):
 		Args:
 			names: look only at these recordings; ``None`` covers the whole project.
 		"""
-		declared = {event.name for recording in self._select(names) for event in recording.events}
+		declared = {name for recording in self._select(names) for name in recording.event_names}
 		return [*sorted(declared), "Any event"] if declared else []
 
 	def _select(self, names: Iterable[str] | None) -> list[Recording]:
