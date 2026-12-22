@@ -50,7 +50,7 @@ dependencies = [
     app = [
         "dash>=4",
         "diskcache",
-        "dash-mantine-components>=2.8.0",
+        "dash-mantine-components>=3.0.0",
         "orjson",
         "packaging",
         "pyshortcuts",

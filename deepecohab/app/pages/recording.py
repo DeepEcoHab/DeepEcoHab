@@ -1317,6 +1317,9 @@ def _dashboard(
 		# Dash 4 rebuilds a remounted panel from the layout its parent first rendered,
 		# which drops every figure a callback has filled in since.
 		keepMounted=True,
+		# The default, React's Activity, pre-renders hidden panels, and a dcc.Store sets its own
+		# props while mounting: each set restarts the pre-render, which loops forever, idle.
+		keepMountedMode="display-none",
 		className="deh-tabs-gap",
 	)
 	return [header, _controls_bar(summary, controls, context), tabs]
